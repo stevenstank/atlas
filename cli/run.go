@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -23,12 +24,13 @@ import (
 // Exit codes. Every outcome maps to exactly one code; the report gives the
 // status and reason behind it.
 const (
-	ExitSuccess      = 0 // conclusive success: check Exhausted, solve Optimal
-	ExitNegative     = 1 // conclusive negative: check Violation, solve Infeasible
-	ExitUsage        = 2 // bad arguments, unknown name, or invalid configuration
-	ExitInconclusive = 3 // check Bounded or Incomplete, solve BestFound or NoneFound
-	ExitModelError   = 4 // the model or problem panicked or broke its contract
-	ExitInternal     = 5 // a runner failure, such as an unwritable output
+	ExitSuccess      = 0   // conclusive success: check Exhausted, solve Optimal
+	ExitNegative     = 1   // conclusive negative: check Violation, solve Infeasible
+	ExitUsage        = 2   // bad arguments, unknown name, or invalid configuration
+	ExitInconclusive = 3   // check Bounded or Incomplete, solve BestFound or NoneFound
+	ExitModelError   = 4   // the model or problem panicked or broke its contract
+	ExitInternal     = 5   // a runner failure, such as an unwritable output
+	ExitInterrupted  = 130 // a second interrupt ended the process without a report (Main only)
 )
 
 const (
@@ -39,50 +41,86 @@ const (
 	atlasModule        = "github.com/stevenstank/atlas"
 )
 
-// Main runs the command line in os.Args and exits with its exit code. The
-// first SIGINT or SIGTERM cancels the run, which then reports its partial
-// result; a second one terminates the process immediately.
+// Main runs the command line in os.Args and exits with its exit code.
+//
+// The first SIGINT or SIGTERM cancels the run, which stops at its next
+// scheduled check (--check-interval) and reports its partial result. A
+// second one exits at once with ExitInterrupted and no report, for a model
+// callback that never returns.
 func Main(r *Registry) {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	go func() { <-ctx.Done(); stop() }()
+	if r != nil && r.program == "" {
+		r.program = strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	}
+	sig := make(chan os.Signal, 2)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	ctx := watch(context.Background(), sig, os.Stderr, os.Exit, program(r))
 	code := Run(ctx, r, os.Args[1:], os.Stdout, os.Stderr)
-	stop()
+	signal.Stop(sig)
 	os.Exit(code)
+}
+
+// watch returns a context canceled by the first value on sig. The second
+// value calls exit(ExitInterrupted).
+func watch(ctx context.Context, sig <-chan os.Signal, stderr io.Writer, exit func(int), prog string) context.Context {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		<-sig
+		fmt.Fprintf(stderr, "%s: interrupted; stopping at the next check to report partial results (interrupt again to exit now)\n", prog)
+		cancel()
+		<-sig
+		fmt.Fprintf(stderr, "%s: interrupted again; exiting without a report\n", prog)
+		exit(ExitInterrupted)
+	}()
+	return ctx
+}
+
+func program(r *Registry) string {
+	if r == nil || r.program == "" {
+		return "atlas"
+	}
+	return r.program
 }
 
 // Run executes one command line (without the program name) and returns its
 // exit code. Results go to stdout; diagnostics go to stderr. Canceling ctx
 // interrupts check and solve, which still report their partial results.
 func Run(ctx context.Context, r *Registry, args []string, stdout, stderr io.Writer) (code int) {
-	out := &errWriter{w: stdout}
+	x := &runner{r: r, prog: program(r), out: &errWriter{w: stdout}, stderr: stderr}
 	defer func() {
 		if p := recover(); p != nil {
-			fmt.Fprintf(stderr, "atlas: internal error: %v\n", p)
+			fmt.Fprintf(stderr, "%s: internal error: %v\n", x.prog, p)
 			code = ExitInternal
 		}
-		if out.err != nil && code != ExitInternal {
-			fmt.Fprintf(stderr, "atlas: writing output: %v\n", out.err)
+		if x.out.err != nil && code != ExitInternal {
+			fmt.Fprintf(stderr, "%s: writing output: %v\n", x.prog, x.out.err)
 			code = ExitInternal
 		}
 	}()
 	if len(args) == 0 {
-		fmt.Fprint(stderr, topUsage)
+		fmt.Fprint(stderr, x.help(topUsage))
 		return ExitUsage
 	}
 	switch cmd, rest := args[0], args[1:]; cmd {
 	case "check":
-		return runCheck(ctx, r, rest, out, stderr)
+		return x.check(ctx, rest)
 	case "solve":
-		return runSolve(ctx, r, rest, out, stderr)
+		return x.solve(ctx, rest)
 	case "list":
-		return runList(r, rest, out, stderr)
+		return x.list(rest)
 	case "version":
-		return runVersion(rest, out, stderr)
+		return x.version(rest)
 	case "help", "-h", "-help", "--help":
-		return runHelp(rest, out, stderr)
+		return x.helpCmd(rest)
 	default:
-		return usageErr(stderr, "", fmt.Errorf("unknown command %q", cmd))
+		return x.usageErr("", fmt.Errorf("unknown command %q", cmd))
 	}
+}
+
+type runner struct {
+	r      *Registry
+	prog   string
+	out    *errWriter
+	stderr io.Writer
 }
 
 type errWriter struct {
@@ -99,14 +137,33 @@ func (e *errWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func usageErr(stderr io.Writer, cmd string, err error) int {
-	topic := "atlas help"
+func (x *runner) help(text string) string { return strings.ReplaceAll(text, "{prog}", x.prog) }
+
+func (x *runner) usageErr(cmd string, err error) int {
+	topic := x.prog + " help"
 	if cmd != "" {
 		topic += " " + cmd
 		cmd = " " + cmd
 	}
-	fmt.Fprintf(stderr, "atlas%s: %v\nRun '%s' for usage.\n", cmd, err, topic)
+	fmt.Fprintf(x.stderr, "%s%s: %v\nRun '%s' for usage.\n", x.prog, cmd, err, topic)
 	return ExitUsage
+}
+
+func (x *runner) internalErr(err error) int {
+	fmt.Fprintf(x.stderr, "%s: internal error: %v\n", x.prog, err)
+	return ExitInternal
+}
+
+// runErr reports an error from a registered run function: a usage error
+// (bad parameter, unavailable strategy, or a configuration the library
+// rejects as invalid) or an internal error.
+func (x *runner) runErr(cmd string, err, invalid error) int {
+	var ue usageError
+	if errors.As(err, &ue) || errors.Is(err, invalid) {
+		fmt.Fprintf(x.stderr, "%s %s: %v\n", x.prog, cmd, err)
+		return ExitUsage
+	}
+	return x.internalErr(err)
 }
 
 // common holds the flags shared by check and solve.
@@ -114,20 +171,19 @@ type common struct {
 	format   string
 	timeout  time.Duration
 	interval int
+	params   listFlag
 }
 
 func (c *common) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.format, "format", "text", "")
 	fs.DurationVar(&c.timeout, "timeout", 0, "")
 	fs.IntVar(&c.interval, "check-interval", 0, "")
+	fs.Var(&c.params, "param", "")
 }
 
-func (c *common) validate() error {
-	if c.format != "text" && c.format != "json" {
-		return fmt.Errorf("--format is %q, must be text or json", c.format)
-	}
-	if c.timeout < 0 {
-		return fmt.Errorf("--timeout is %v, must be positive", c.timeout)
+func validFormat(f string) error {
+	if f != "text" && f != "json" {
+		return fmt.Errorf("--format is %q, must be text or json", f)
 	}
 	return nil
 }
@@ -211,26 +267,35 @@ func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-// parseCommand parses args for cmd, which takes exactly one name. done is
+// parseArgs parses args for cmd and checks the positional count. done is
 // true when the caller should return code.
-func parseCommand(fs *flag.FlagSet, cmd, what string, c *common, args []string, out, stderr io.Writer) (name string, code int, done bool) {
+func (x *runner) parseArgs(fs *flag.FlagSet, cmd string, args []string, npos int, what string) (pos []string, code int, done bool) {
 	pos, err := parse(fs, args)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
-		fmt.Fprint(out, commandHelp[cmd])
-		return "", ExitSuccess, true
+		fmt.Fprint(x.out, x.help(commandHelp[cmd]))
+		return nil, ExitSuccess, true
 	case err != nil:
-		return "", usageErr(stderr, cmd, err), true
-	case len(pos) != 1:
-		return "", usageErr(stderr, cmd, fmt.Errorf("want exactly one %s name, got %d arguments", what, len(pos))), true
+		return nil, x.usageErr(cmd, err), true
+	case npos == 0 && len(pos) > 0:
+		return nil, x.usageErr(cmd, fmt.Errorf("unexpected argument %q", pos[0])), true
+	case npos == 1 && len(pos) != 1:
+		return nil, x.usageErr(cmd, fmt.Errorf("want exactly one %s name, got %d arguments", what, len(pos))), true
 	}
-	if err := c.validate(); err != nil {
-		return "", usageErr(stderr, cmd, err), true
-	}
-	return pos[0], 0, false
+	return pos, 0, false
 }
 
-func runCheck(ctx context.Context, r *Registry, args []string, out, stderr io.Writer) int {
+func (c *common) validate() error {
+	if err := validFormat(c.format); err != nil {
+		return err
+	}
+	if c.timeout < 0 {
+		return fmt.Errorf("--timeout is %v, must be positive", c.timeout)
+	}
+	return nil
+}
+
+func (x *runner) check(ctx context.Context, args []string) int {
 	var (
 		c                   common
 		strategy            string
@@ -247,35 +312,40 @@ func runCheck(ctx context.Context, r *Registry, args []string, out, stderr io.Wr
 	fs.Var(&maxStates, "max-states", "")
 	fs.Var(&maxHeap, "max-heap", "")
 	fs.BoolVar(&detect, "detect-mutation", false, "")
-	name, code, done := parseCommand(fs, "check", "model", &c, args, out, stderr)
+	pos, code, done := x.parseArgs(fs, "check", args, 1, "model")
 	if done {
 		return code
 	}
-	if strategy != strategyBFS {
-		return usageErr(stderr, "check", fmt.Errorf("--strategy is %q; check supports only bfs", strategy))
+	if err := c.validate(); err != nil {
+		return x.usageErr("check", err)
 	}
-	e := r.check(name)
+	name := pos[0]
+	if strategy != strategyBFS {
+		return x.usageErr("check", fmt.Errorf("--strategy is %q; check supports only bfs, the only search the check package provides", strategy))
+	}
+	e := x.r.check(name)
 	if e == nil {
-		return usageErr(stderr, "check", fmt.Errorf("unknown model %q (run 'atlas list')", name))
+		return x.usageErr("check", fmt.Errorf("unknown model %q (run '%s list')", name, x.prog))
 	}
 	selected := e.invariants
 	if len(invs) > 0 {
-		selected = nil
-		for _, inv := range e.invariants {
-			for _, s := range invs {
-				if s == inv {
-					selected = append(selected, inv)
-					break
-				}
-			}
-		}
 		for _, s := range invs {
 			if !contains(e.invariants, s) {
-				return usageErr(stderr, "check", fmt.Errorf("model %q has no invariant %q (has: %s)", name, s, strings.Join(e.invariants, ", ")))
+				return x.usageErr("check", fmt.Errorf("model %q has no invariant %q (has: %s)", name, s, strings.Join(e.invariants, ", ")))
+			}
+		}
+		selected = nil
+		for _, inv := range e.invariants {
+			if contains(invs, inv) {
+				selected = append(selected, inv)
 			}
 		}
 	}
-	opts := checkOpts{invariants: selected}
+	ps, err := params(e.params, c.params)
+	if err != nil {
+		return x.usageErr("check", fmt.Errorf("model %q: %w", name, err))
+	}
+	opts := checkOpts{invariants: selected, params: ps}
 	opts.cfg.CheckInterval, opts.cfg.DetectMutation, opts.cfg.MaxHeapBytes = c.interval, detect, uint64(maxHeap)
 	if maxDepth.set {
 		opts.cfg.MaxDepth = check.Max(maxDepth.n)
@@ -287,17 +357,18 @@ func runCheck(ctx context.Context, r *Registry, args []string, out, stderr io.Wr
 	defer cancel()
 	rep, err := e.run(ctx, opts)
 	if err != nil {
-		return runErr(stderr, "check", err, check.ErrInvalidConfig)
+		return x.runErr("check", err, check.ErrInvalidConfig)
 	}
 	rep.Invariants = append([]string{}, selected...)
+	rep.Params = ps.vals
 	rep.Limits = checkLimits{MaxDepth: maxDepth.ptr(), MaxStates: maxStates.ptr(), TimeoutNS: timeout,
 		CheckInterval: interval(c.interval, check.DefaultCheckInterval), DetectMutation: detect}
 	if maxHeap > 0 {
 		h := uint64(maxHeap)
 		rep.Limits.MaxHeapBytes = &h
 	}
-	if err := emit(out, c.format, rep, rep.text); err != nil {
-		return internalErr(stderr, err)
+	if err := emit(x.out, c.format, rep, rep.text); err != nil {
+		return x.internalErr(err)
 	}
 	switch rep.status {
 	case check.Exhausted:
@@ -309,10 +380,10 @@ func runCheck(ctx context.Context, r *Registry, args []string, out, stderr io.Wr
 	case check.ModelError:
 		return ExitModelError
 	}
-	return internalErr(stderr, fmt.Errorf("unknown check status %s", rep.Status))
+	return x.internalErr(fmt.Errorf("unknown check status %s", rep.Status))
 }
 
-func runSolve(ctx context.Context, r *Registry, args []string, out, stderr io.Writer) int {
+func (x *runner) solve(ctx context.Context, args []string) int {
 	var (
 		c        common
 		strategy string
@@ -324,42 +395,44 @@ func runSolve(ctx context.Context, r *Registry, args []string, out, stderr io.Wr
 	fs.StringVar(&strategy, "strategy", strategyAuto, "")
 	fs.Var(&maxEvals, "max-evals", "")
 	fs.BoolVar(&verify, "verify-pruning", false, "")
-	name, code, done := parseCommand(fs, "solve", "problem", &c, args, out, stderr)
+	pos, code, done := x.parseArgs(fs, "solve", args, 1, "problem")
 	if done {
 		return code
 	}
+	if err := c.validate(); err != nil {
+		return x.usageErr("solve", err)
+	}
+	name := pos[0]
 	if maxEvals.set && maxEvals.n < 1 {
-		return usageErr(stderr, "solve", fmt.Errorf("--max-evals is %d, must be >= 1 (omit it for no limit)", maxEvals.n))
+		return x.usageErr("solve", fmt.Errorf("--max-evals is %d, must be >= 1 (omit it for no limit)", maxEvals.n))
 	}
-	e := r.solve(name)
+	if !contains([]string{strategyAuto, strategyExhaustive, strategyBnB}, strategy) {
+		return x.usageErr("solve", fmt.Errorf("--strategy is %q, must be auto, exhaustive, or bnb", strategy))
+	}
+	e := x.r.solve(name)
 	if e == nil {
-		return usageErr(stderr, "solve", fmt.Errorf("unknown problem %q (run 'atlas list')", name))
+		return x.usageErr("solve", fmt.Errorf("unknown problem %q (run '%s list')", name, x.prog))
 	}
-	switch {
-	case strategy == strategyAuto && e.bnb, strategy == strategyBnB && e.bnb:
-		strategy = strategyBnB
-	case strategy == strategyAuto, strategy == strategyExhaustive:
-		strategy = strategyExhaustive
-	case strategy == strategyBnB:
-		return usageErr(stderr, "solve", fmt.Errorf("problem %q defines no Prune or Bound, so bnb is unavailable", name))
-	default:
-		return usageErr(stderr, "solve", fmt.Errorf("--strategy is %q, must be auto, exhaustive, or bnb", strategy))
+	ps, err := params(e.params, c.params)
+	if err != nil {
+		return x.usageErr("solve", fmt.Errorf("problem %q: %w", name, err))
 	}
-	opts := solveOpts{strategy: strategy,
+	opts := solveOpts{strategy: strategy, params: ps,
 		cfg: optimize.Config{MaxEvaluations: int64(maxEvals.n), CheckInterval: c.interval, VerifyPruning: verify}}
 	ctx, cancel, timeout := c.context(ctx)
 	defer cancel()
 	rep, err := e.run(ctx, opts)
 	if err != nil {
-		return runErr(stderr, "solve", err, optimize.ErrInvalidConfig)
+		return x.runErr("solve", err, optimize.ErrInvalidConfig)
 	}
+	rep.Params = ps.vals
 	rep.Limits = solveLimits{TimeoutNS: timeout, CheckInterval: interval(c.interval, optimize.DefaultCheckInterval), VerifyPruning: verify}
 	if maxEvals.set {
 		n := int64(maxEvals.n)
 		rep.Limits.MaxEvaluations = &n
 	}
-	if err := emit(out, c.format, rep, solveText(rep)); err != nil {
-		return internalErr(stderr, err)
+	if err := emit(x.out, c.format, rep, solveText(rep)); err != nil {
+		return x.internalErr(err)
 	}
 	switch rep.status {
 	case optimize.Optimal:
@@ -371,16 +444,7 @@ func runSolve(ctx context.Context, r *Registry, args []string, out, stderr io.Wr
 	case optimize.ModelError:
 		return ExitModelError
 	}
-	return internalErr(stderr, fmt.Errorf("unknown solve status %s", rep.Status))
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
+	return x.internalErr(fmt.Errorf("unknown solve status %s", rep.Status))
 }
 
 func interval(set, def int) int {
@@ -388,21 +452,6 @@ func interval(set, def int) int {
 		return def
 	}
 	return set
-}
-
-// runErr reports an error returned by check.Run or optimize.Solve. Those
-// return errors only for invalid configuration.
-func runErr(stderr io.Writer, cmd string, err, invalid error) int {
-	if errors.Is(err, invalid) {
-		fmt.Fprintf(stderr, "atlas %s: %v\n", cmd, err)
-		return ExitUsage
-	}
-	return internalErr(stderr, err)
-}
-
-func internalErr(stderr io.Writer, err error) int {
-	fmt.Fprintf(stderr, "atlas: internal error: %v\n", err)
-	return ExitInternal
 }
 
 func emit(out io.Writer, format string, rep any, text string) error {
@@ -415,38 +464,39 @@ func emit(out io.Writer, format string, rep any, text string) error {
 	return err
 }
 
-func formatOnly(cmd string, args []string, out, stderr io.Writer) (format string, code int, done bool) {
-	var c common
+// formatOnly parses the arguments of a command that takes only --format.
+func (x *runner) formatOnly(cmd string, args []string) (format string, code int, done bool) {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	fs.StringVar(&c.format, "format", "text", "")
-	pos, err := parse(fs, args)
-	switch {
-	case errors.Is(err, flag.ErrHelp):
-		fmt.Fprint(out, commandHelp[cmd])
-		return "", ExitSuccess, true
-	case err != nil:
-		return "", usageErr(stderr, cmd, err), true
-	case len(pos) != 0:
-		return "", usageErr(stderr, cmd, fmt.Errorf("unexpected argument %q", pos[0])), true
+	fs.StringVar(&format, "format", "text", "")
+	_, code, done = x.parseArgs(fs, cmd, args, 0, "")
+	if !done {
+		if err := validFormat(format); err != nil {
+			return "", x.usageErr(cmd, err), true
+		}
 	}
-	if err := c.validate(); err != nil {
-		return "", usageErr(stderr, cmd, err), true
-	}
-	return c.format, 0, false
+	return format, code, done
+}
+
+type listParam struct {
+	Name    string `json:"name"`
+	Default string `json:"default"`
+	Usage   string `json:"usage"`
 }
 
 type listModel struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Invariants  []string `json:"invariants"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Invariants  []string    `json:"invariants"`
+	Params      []listParam `json:"params"`
 }
 
 type listProblem struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Variables   int      `json:"variables"`
-	Sense       string   `json:"sense"`
-	Strategies  []string `json:"strategies"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Variables   int         `json:"variables"` // with default parameters
+	Sense       string      `json:"sense"`     // with default parameters
+	Strategies  []string    `json:"strategies"`
+	Params      []listParam `json:"params"`
 }
 
 type listReport struct {
@@ -455,29 +505,47 @@ type listReport struct {
 	Problems []listProblem `json:"problems"`
 }
 
-func runList(r *Registry, args []string, out, stderr io.Writer) int {
-	format, code, done := formatOnly("list", args, out, stderr)
+func listParams(decl []Param) ([]listParam, string) {
+	ps, texts := []listParam{}, []string{}
+	for _, d := range decl {
+		ps = append(ps, listParam{d.Name, d.Default, d.Usage})
+		texts = append(texts, d.Name+"="+d.Default)
+	}
+	if len(texts) == 0 {
+		return ps, ""
+	}
+	return ps, "; params: " + strings.Join(texts, " ")
+}
+
+func (x *runner) list(args []string) int {
+	format, code, done := x.formatOnly("list", args)
 	if done {
 		return code
 	}
 	rep := listReport{Schema: SchemaVersion, Models: []listModel{}, Problems: []listProblem{}}
 	var b strings.Builder
-	b.WriteString("models (atlas check):\n")
-	for _, e := range r.checks {
-		rep.Models = append(rep.Models, listModel{e.name, e.desc, append([]string{}, e.invariants...)})
-		fmt.Fprintf(&b, "  %-24s %s [invariants: %s]\n", e.name, e.desc, strings.Join(e.invariants, ", "))
+	fmt.Fprintf(&b, "models (%s check):\n", x.prog)
+	for _, e := range x.r.checks {
+		ps, pt := listParams(e.params)
+		rep.Models = append(rep.Models, listModel{e.name, e.desc, append([]string{}, e.invariants...), ps})
+		invs := strings.Join(e.invariants, ", ")
+		if invs == "" {
+			invs = "none"
+		}
+		fmt.Fprintf(&b, "  %-24s %s [invariants: %s%s]\n", e.name, e.desc, invs, pt)
 	}
-	b.WriteString("problems (atlas solve):\n")
-	for _, e := range r.solves {
+	fmt.Fprintf(&b, "problems (%s solve):\n", x.prog)
+	for _, e := range x.r.solves {
 		strats := []string{strategyExhaustive}
 		if e.bnb {
 			strats = append(strats, strategyBnB)
 		}
-		rep.Problems = append(rep.Problems, listProblem{e.name, e.desc, e.vars, senseName(e.sense), strats})
-		fmt.Fprintf(&b, "  %-24s %s [%d variables, %s; strategies: %s]\n", e.name, e.desc, e.vars, senseName(e.sense), strings.Join(strats, ", "))
+		ps, pt := listParams(e.params)
+		rep.Problems = append(rep.Problems, listProblem{e.name, e.desc, e.vars, senseName(e.sense), strats, ps})
+		fmt.Fprintf(&b, "  %-24s %s [%d variables, %s; strategies: %s%s]\n", e.name, e.desc, e.vars, senseName(e.sense), strings.Join(strats, ", "), pt)
 	}
-	if err := emit(out, format, rep, b.String()); err != nil {
-		return internalErr(stderr, err)
+	if err := emit(x.out, format, rep, b.String()); err != nil {
+		return x.internalErr(err)
 	}
 	return ExitSuccess
 }
@@ -519,8 +587,8 @@ func buildVersion() versionReport {
 	return v
 }
 
-func runVersion(args []string, out, stderr io.Writer) int {
-	format, code, done := formatOnly("version", args, out, stderr)
+func (x *runner) version(args []string) int {
+	format, code, done := x.formatOnly("version", args)
 	if done {
 		return code
 	}
@@ -534,22 +602,22 @@ func runVersion(args []string, out, stderr io.Writer) int {
 		text += ")"
 	}
 	text += " " + v.GoVersion + " " + v.Platform + "\n"
-	if err := emit(out, format, v, text); err != nil {
-		return internalErr(stderr, err)
+	if err := emit(x.out, format, v, text); err != nil {
+		return x.internalErr(err)
 	}
 	return ExitSuccess
 }
 
-func runHelp(args []string, out, stderr io.Writer) int {
+func (x *runner) helpCmd(args []string) int {
 	switch {
 	case len(args) == 0:
-		fmt.Fprint(out, topUsage)
+		fmt.Fprint(x.out, x.help(topUsage))
 	case len(args) == 1 && commandHelp[args[0]] != "":
-		fmt.Fprint(out, commandHelp[args[0]])
+		fmt.Fprint(x.out, x.help(commandHelp[args[0]]))
 	case len(args) == 1:
-		return usageErr(stderr, "help", fmt.Errorf("unknown help topic %q", args[0]))
+		return x.usageErr("help", fmt.Errorf("unknown help topic %q", args[0]))
 	default:
-		return usageErr(stderr, "help", errors.New("want at most one topic"))
+		return x.usageErr("help", errors.New("want at most one topic"))
 	}
 	return ExitSuccess
 }

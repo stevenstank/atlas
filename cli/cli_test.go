@@ -289,8 +289,8 @@ func TestJSONSchema(t *testing.T) {
 		args []string
 		keys string
 	}{
-		{[]string{"check", "unsafe"}, "claim command counterexample error error_kind invariants limits model reason schema stats status strategy verified"},
-		{[]string{"solve", "maxtwo"}, "assignment command error error_kind limits objective problem proven reason schema sense stats status strategy"},
+		{[]string{"check", "unsafe"}, "bound claim command counterexample error error_kind invariants limits model params reason schema stats status strategy verified"},
+		{[]string{"solve", "maxtwo"}, "assignment command error error_kind limits objective params problem proven reason schema sense stats status strategy"},
 		{[]string{"list"}, "models problems schema"},
 		{[]string{"version"}, "atlas go_version modified platform program revision schema"},
 	}

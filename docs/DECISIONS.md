@@ -1131,3 +1131,69 @@ nothing for v0 beyond patch-release stability, and makes no v1 promise.
 first tag: cleaner, but an API change that Phase 4 or D-009 might immediately
 reshape again. No policy until v1: leaves users unable to tell a patch from a
 break. Starting at v1: not justified while D-003, D-008, and D-009 are open.
+
+## D-019 Command-line interface and `check.Result` bound accessors — Proposed (2026-12-01)
+
+**Context.** The CLI milestone exposes `check` and `optimize` from the
+command line. Models and problems are Go values with callbacks and type
+parameters (D-001, D-015), so they cannot be loaded at runtime: Go cannot
+instantiate a generic type dynamically, `plugin` is platform- and
+toolchain-bound, a process boundary per `Next` call is too slow, and a data
+format for problems would be a DSL. D-011 deferred a public `cmd/` until a CLI
+was justified; this record is that justification.
+
+**Decision (implemented).**
+1. *Compile-time registration.* A new public package `cli` holds a
+   `Registry`. `AddCheck`/`AddSolve` register fixed instances;
+   `AddCheckFunc`/`AddSolveFunc` register a build function over declared
+   `Param`s, set with `--param name=value` and read through `Params`
+   (`String`, `Int`, `IntIn`, `Bool`, `Choice`; errors wrap `ErrParam`).
+   Generic types are captured at registration and erased into closures.
+   Registration errors wrap `ErrRegistration`; the default parameters must
+   build. Problem variable names must be non-empty and unique, since reports
+   identify values by name; this is a CLI rule, not an `optimize` rule.
+2. *Runner.* `cli.Run(ctx, r, args, stdout, stderr) int` is the testable
+   entry point; `cli.Main(r)` adds signal handling and `os.Exit`. Commands:
+   `check`, `solve`, `list`, `version`, `help`. `cmd/atlas` is a thin main
+   registering `models` and a knapsack problem. A user runs their own models
+   by writing the same few lines.
+3. *Exit codes.* 0 conclusive success (Exhausted, Optimal); 1 conclusive
+   negative (Violation, Infeasible); 2 usage or invalid configuration
+   (including `ErrInvalidConfig` and parameter errors); 3 inconclusive
+   (Bounded, Incomplete, BestFound, NoneFound); 4 ModelError; 5 internal
+   (including an unwritable stdout or an unknown status); 130 a second
+   interrupt ended the process without a report (`Main` only).
+4. *Faithful reports.* Statuses and reasons are the libraries' `String`
+   values, never remapped. `check` text output is exactly `Result.String`.
+   JSON reports carry `schema: 1`; adding a field keeps the number, removing
+   or changing the meaning of one bumps it. Values are reported as their
+   `fmt` text plus their `encoding/json` encoding, or `null`.
+5. *Interruption.* The first SIGINT/SIGTERM cancels the context; the run
+   stops at its next scheduled check (D-012) and reports its partial result.
+   A second one exits at once, for a callback that never returns.
+6. *`check.Result.BoundLimit` and `CompleteBelow`.* Two additive methods
+   return the numbers `Claim` already prints for a Bounded result, so the
+   CLI reports them as JSON fields instead of parsing text. They change no
+   existing behavior.
+
+**Covered API (D-018).** `cli` is covered: its exported identifiers, the
+exit-code meanings, and the JSON schema rule above. The two `check` methods
+are covered like the rest of `check`. Help and text wording is not covered.
+
+**Not included, and why.**
+- *Other check strategies.* `check` implements BFS only (D-004), which is
+  what guarantees shortest counterexamples. `--strategy` accepts only `bfs`
+  until a DFS or other search is decided under D-004.
+- *A heap limit for `solve`.* `optimize.Config` has no memory limit, and
+  adding one needs a new `optimize.StopReason`, which D-018 records as new
+  practice for enumerations. The search itself uses O(variables) memory.
+- *Instant cancellation.* Cancellation is observed between steps; a callback
+  that blocks can only be ended by the second interrupt.
+- *Building user packages on the fly* (`atlas check ./pkg`): needs the Go
+  toolchain at run time and naming conventions; users build a small main
+  instead.
+
+**Validation.** `cli` and `cmd/atlas` tests cover registration, parameters,
+dispatch, flags, text and JSON output, exit codes, cancellation, timeouts,
+the two-stage interrupt, and every built-in; `check` tests cover the new
+accessors against `Claim`.

@@ -69,23 +69,32 @@ type checkStats struct {
 
 // checkReport is the JSON report of atlas check.
 type checkReport struct {
-	Schema         int             `json:"schema"`
-	Command        string          `json:"command"`
-	Model          string          `json:"model"`
-	Strategy       string          `json:"strategy"`
-	Invariants     []string        `json:"invariants"` // checked, in order
-	Status         string          `json:"status"`
-	Reason         string          `json:"reason"`
-	Verified       bool            `json:"verified"` // Status == Exhausted
-	Claim          string          `json:"claim"`
-	Counterexample *counterexample `json:"counterexample"`
-	Error          *string         `json:"error"`
-	ErrorKind      *string         `json:"error_kind"`
-	Limits         checkLimits     `json:"limits"`
-	Stats          checkStats      `json:"stats"`
+	Schema         int               `json:"schema"`
+	Command        string            `json:"command"`
+	Model          string            `json:"model"`
+	Strategy       string            `json:"strategy"`
+	Invariants     []string          `json:"invariants"` // checked, in order
+	Params         map[string]string `json:"params"`
+	Status         string            `json:"status"`
+	Reason         string            `json:"reason"`
+	Verified       bool              `json:"verified"` // Status == Exhausted
+	Claim          string            `json:"claim"`
+	Bound          *checkBound       `json:"bound"` // set when Status is Bounded
+	Counterexample *counterexample   `json:"counterexample"`
+	Error          *string           `json:"error"`
+	ErrorKind      *string           `json:"error_kind"`
+	Limits         checkLimits       `json:"limits"`
+	Stats          checkStats        `json:"stats"`
 
 	status check.Status
 	text   string // Result.String()
+}
+
+// checkBound is what a Bounded result covers (check.Result.BoundLimit and
+// CompleteBelow).
+type checkBound struct {
+	Limit         int  `json:"limit"`
+	CompleteBelow *int `json:"complete_below"` // set when Reason is StateLimit
 }
 
 type checkLimits struct {
@@ -110,6 +119,12 @@ func newCheckReport[S, A any](name string, r check.Result[S, A]) checkReport {
 			RefusalPhase: phaseName(s.RefusalPhase), TerminalStates: s.TerminalStates, MaxDepth: s.MaxDepth,
 			FrontierPeak: s.FrontierPeak, WallTimeNS: s.WallTime.Nanoseconds(),
 		},
+	}
+	if n, ok := r.BoundLimit(); ok {
+		rep.Bound = &checkBound{Limit: n}
+		if d, ok := r.CompleteBelow(); ok {
+			rep.Bound.CompleteBelow = &d
+		}
 	}
 	if v := r.Violation; v != nil {
 		cx := &counterexample{Invariant: v.Invariant, Length: len(v.Trace.Steps) - 1, Steps: []checkStep{}}
@@ -182,20 +197,21 @@ type solveLimits struct {
 
 // solveReport is the JSON report of atlas solve.
 type solveReport struct {
-	Schema     int           `json:"schema"`
-	Command    string        `json:"command"`
-	Problem    string        `json:"problem"`
-	Strategy   string        `json:"strategy"`
-	Sense      string        `json:"sense"`
-	Status     string        `json:"status"`
-	Reason     string        `json:"reason"`
-	Proven     bool          `json:"proven"` // Optimal or Infeasible
-	Assignment []assignedVar `json:"assignment"`
-	Objective  *int64        `json:"objective"` // set with Assignment
-	Error      *string       `json:"error"`
-	ErrorKind  *string       `json:"error_kind"`
-	Limits     solveLimits   `json:"limits"`
-	Stats      solveStats    `json:"stats"`
+	Schema     int               `json:"schema"`
+	Command    string            `json:"command"`
+	Problem    string            `json:"problem"`
+	Strategy   string            `json:"strategy"`
+	Params     map[string]string `json:"params"`
+	Sense      string            `json:"sense"`
+	Status     string            `json:"status"`
+	Reason     string            `json:"reason"`
+	Proven     bool              `json:"proven"` // Optimal or Infeasible
+	Assignment []assignedVar     `json:"assignment"`
+	Objective  *int64            `json:"objective"` // set with Assignment
+	Error      *string           `json:"error"`
+	ErrorKind  *string           `json:"error_kind"`
+	Limits     solveLimits       `json:"limits"`
+	Stats      solveStats        `json:"stats"`
 
 	status optimize.Status
 }

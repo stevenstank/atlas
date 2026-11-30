@@ -808,4 +808,39 @@ func TestClaimMatchesStatus(t *testing.T) {
 		!strings.Contains(e1.Claim(), "no initial states") || !errors.Is(e1.Err, check.ErrNoInitialStates) {
 		t.Errorf("claims: %q / %q", m3.Claim(), e1.Claim())
 	}
+	if n, ok := m3.BoundLimit(); !ok || n != 2 {
+		t.Errorf("m3 BoundLimit = %d, %v", n, ok)
+	}
+	if d, ok := m3.CompleteBelow(); !ok || d != 0 {
+		t.Errorf("m3 CompleteBelow = %d, %v", d, ok)
+	}
+	if _, ok := e1.BoundLimit(); ok {
+		t.Error("ModelError result has a bound limit")
+	}
+}
+
+// TestBoundAccessors: BoundLimit and CompleteBelow return the numbers that
+// Claim prints, and only for Bounded results.
+func TestBoundAccessors(t *testing.T) {
+	bg := context.Background()
+	cases := []struct {
+		cfg          jugCfg
+		limit, below int
+		limitOK      bool
+		belowOK      bool
+	}{
+		{jugCfg{}, 0, 0, false, false},
+		{jugCfg{Invariants: notFour}, 0, 0, false, false},
+		{jugCfg{MaxDepth: check.Max(5)}, 5, 0, true, false},
+		{jugCfg{MaxStates: check.Max(15)}, 15, 7, true, true},
+		{jugCfg{MaxStates: check.Max(1)}, 1, 1, true, true},
+	}
+	for _, tc := range cases {
+		res := run(t, bg, models.Jugs{}, tc.cfg)
+		n, ok := res.BoundLimit()
+		d, dok := res.CompleteBelow()
+		if n != tc.limit || ok != tc.limitOK || d != tc.below || dok != tc.belowOK {
+			t.Errorf("%v (%v): BoundLimit = %d, %v; CompleteBelow = %d, %v", res.Status, res.Reason, n, ok, d, dok)
+		}
+	}
 }

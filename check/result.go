@@ -146,6 +146,28 @@ type Result[S, A any] struct {
 	completeBelow int // for StateLimit: every state shallower than this was admitted
 }
 
+// BoundLimit returns the configured limit behind a Bounded result: the depth
+// limit when Reason is DepthLimit, the state limit when it is StateLimit. ok
+// is false for every other status.
+func (r Result[S, A]) BoundLimit() (n int, ok bool) {
+	if r.Status != Bounded {
+		return 0, false
+	}
+	return r.limit, true
+}
+
+// CompleteBelow returns, for a Bounded result with Reason StateLimit, the
+// depth d such that every reachable state at depth < d was admitted and
+// checked. d is 0 when the limit was reached among the initial states. ok is
+// false for every other result; under DepthLimit, BoundLimit gives the depth
+// up to which every state was checked.
+func (r Result[S, A]) CompleteBelow() (d int, ok bool) {
+	if r.Status != Bounded || r.Reason != StateLimit {
+		return 0, false
+	}
+	return r.completeBelow, true
+}
+
 // Claim states exactly what the result shows.
 func (r Result[S, A]) Claim() string {
 	switch r.Status {
