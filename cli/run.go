@@ -28,7 +28,7 @@ const (
 	ExitNegative     = 1   // conclusive negative: check Violation, solve Infeasible
 	ExitUsage        = 2   // bad arguments, unknown name, or invalid configuration
 	ExitInconclusive = 3   // check Bounded or Incomplete, solve BestFound or NoneFound
-	ExitModelError   = 4   // the model or problem panicked or broke its contract
+	ExitModelError   = 4   // the model, problem, or its build function panicked or broke its contract
 	ExitInternal     = 5   // a runner failure, such as an unwritable output
 	ExitInterrupted  = 130 // a second interrupt ended the process without a report (Main only)
 )
@@ -154,12 +154,20 @@ func (x *runner) internalErr(err error) int {
 	return ExitInternal
 }
 
-// runErr reports an error from a registered run function: a usage error
-// (bad parameter, unavailable strategy, or a configuration the library
-// rejects as invalid) or an internal error.
+// runErr reports an error from a registered run function: a model error (a
+// build function panicked), a usage error (bad parameter, unavailable
+// strategy, or a configuration the library rejects as invalid), or an
+// internal error.
 func (x *runner) runErr(cmd string, err, invalid error) int {
-	var ue usageError
-	if errors.As(err, &ue) || errors.Is(err, invalid) {
+	var (
+		ue usageError
+		bp *buildPanic
+	)
+	switch {
+	case errors.As(err, &bp):
+		fmt.Fprintf(x.stderr, "%s %s: %v\n", x.prog, cmd, err)
+		return ExitModelError
+	case errors.As(err, &ue) || errors.Is(err, invalid):
 		fmt.Fprintf(x.stderr, "%s %s: %v\n", x.prog, cmd, err)
 		return ExitUsage
 	}
@@ -493,9 +501,9 @@ type listModel struct {
 type listProblem struct {
 	Name        string      `json:"name"`
 	Description string      `json:"description"`
-	Variables   int         `json:"variables"` // with default parameters
-	Sense       string      `json:"sense"`     // with default parameters
-	Strategies  []string    `json:"strategies"`
+	Variables   int         `json:"variables"`  // with default parameters
+	Sense       string      `json:"sense"`      // with default parameters
+	Strategies  []string    `json:"strategies"` // with default parameters
 	Params      []listParam `json:"params"`
 }
 

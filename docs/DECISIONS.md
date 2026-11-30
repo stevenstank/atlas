@@ -1160,7 +1160,8 @@ was justified; this record is that justification.
 3. *Exit codes.* 0 conclusive success (Exhausted, Optimal); 1 conclusive
    negative (Violation, Infeasible); 2 usage or invalid configuration
    (including `ErrInvalidConfig` and parameter errors); 3 inconclusive
-   (Bounded, Incomplete, BestFound, NoneFound); 4 ModelError; 5 internal
+   (Bounded, Incomplete, BestFound, NoneFound); 4 ModelError, or a panic in
+   a build function (reported on stderr, with no report); 5 internal
    (including an unwritable stdout or an unknown status); 130 a second
    interrupt ended the process without a report (`Main` only).
 4. *Faithful reports.* Statuses and reasons are the libraries' `String`

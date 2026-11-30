@@ -260,3 +260,47 @@ func TestProgramName(t *testing.T) {
 		}
 	}
 }
+
+// TestBuildFailures: a nil or panicking build function is a registration
+// error, never a panic across the package boundary; a panic at run time is a
+// model error with no report on stdout.
+func TestBuildFailures(t *testing.T) {
+	r := cli.NewRegistry()
+	reg := []error{
+		cli.AddCheckFunc[int, string](r, "nilc", "", nil, nil, nil),
+		cli.AddSolveFunc[bool](r, "nils", "", nil, nil),
+		cli.AddCheckFunc(r, "panicc", "", nil, nil, func(cli.Params) (core.Model[int, string], error) { panic("no") }),
+		cli.AddSolveFunc(r, "panics", "", nil, func(cli.Params) (optimize.Problem[bool], error) { panic("no") }),
+	}
+	for i, err := range reg {
+		if !errors.Is(err, cli.ErrRegistration) {
+			t.Errorf("registration %d: err = %v, want ErrRegistration", i, err)
+		}
+	}
+
+	decl := []cli.Param{{Name: "boom", Default: "false"}}
+	boom := func(p cli.Params) bool { b, _ := p.Bool("boom"); return b }
+	err := errors.Join(
+		cli.AddCheckFunc(r, "c", "", decl, nil, func(p cli.Params) (core.Model[int, string], error) {
+			if boom(p) {
+				panic("build exploded")
+			}
+			return counter{}, nil
+		}),
+		cli.AddSolveFunc(r, "s", "", decl, func(p cli.Params) (optimize.Problem[bool], error) {
+			if boom(p) {
+				panic("build exploded")
+			}
+			return optimize.Problem[bool]{Vars: bools(1), Sense: optimize.Maximize, Objective: count}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"check", "c"}, {"solve", "s"}} {
+		code, out, errs := run(context.Background(), r, append(args, "--param", "boom=true", "--format", "json")...)
+		if code != cli.ExitModelError || out != "" || !strings.Contains(errs, "build panicked: build exploded") || strings.Contains(errs, "internal error") {
+			t.Errorf("%v: code %d, stdout %q, stderr %q", args, code, out, errs)
+		}
+	}
+}

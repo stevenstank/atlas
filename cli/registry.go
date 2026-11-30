@@ -185,6 +185,34 @@ type usageError struct{ err error }
 func (e usageError) Error() string { return e.err.Error() }
 func (e usageError) Unwrap() error { return e.err }
 
+// buildPanic is a panic recovered from a build function. The runner reports
+// it as a model error: it comes from model code, not from the runner or the
+// user's arguments.
+type buildPanic struct{ value any }
+
+func (e *buildPanic) Error() string { return fmt.Sprintf("build panicked: %v", e.value) }
+
+// callBuild runs build, returning a panic as a *buildPanic.
+func callBuild[T any](build func(Params) (T, error), p Params) (v T, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = &buildPanic{r}
+		}
+	}()
+	return build(p)
+}
+
+// buildErr wraps an error from build for the runner: a panic stays a model
+// error; anything else is a usage error.
+func buildErr(kind, name string, err error) error {
+	err = fmt.Errorf("%s %q: %w", kind, name, err)
+	var bp *buildPanic
+	if errors.As(err, &bp) {
+		return err
+	}
+	return usageError{err}
+}
+
 // AddCheck registers model m under name with its invariants. Invariant names
 // must be non-empty and unique, since --invariant selects them by name.
 func AddCheck[S, A any](r *Registry, name, desc string, m core.Model[S, A], invs []check.Invariant[S]) error {
@@ -197,11 +225,14 @@ func AddCheck[S, A any](r *Registry, name, desc string, m core.Model[S, A], invs
 // AddCheckFunc registers a model built by build from the declared
 // parameters. build runs once per check, and once at registration with the
 // defaults, which must succeed. An error from build is reported to the user
-// as a usage error.
+// as a usage error; a panic in build, as a model error.
 func AddCheckFunc[S, A any](r *Registry, name, desc string, decl []Param, invs []check.Invariant[S],
 	build func(Params) (core.Model[S, A], error)) error {
 	if err := validate(name, decl, r.checkNames()); err != nil {
 		return err
+	}
+	if build == nil {
+		return fmt.Errorf("%w: model %q: build is nil", ErrRegistration, name)
 	}
 	invs = append([]check.Invariant[S](nil), invs...)
 	names := make([]string, len(invs))
@@ -216,16 +247,16 @@ func AddCheckFunc[S, A any](r *Registry, name, desc string, decl []Param, invs [
 	}
 	decl = append([]Param(nil), decl...)
 	def, _ := params(decl, nil)
-	if m, err := build(def); err != nil || m == nil {
+	if m, err := callBuild(build, def); err != nil || m == nil {
 		return fmt.Errorf("%w: model %q: default parameters: build returned %v, %v", ErrRegistration, name, m, err)
 	}
 	run := func(ctx context.Context, o checkOpts) (checkReport, error) {
-		m, err := build(o.params)
+		m, err := callBuild(build, o.params)
 		if err == nil && m == nil {
 			err = errors.New("build returned a nil model")
 		}
 		if err != nil {
-			return checkReport{}, usageError{fmt.Errorf("model %q: %w", name, err)}
+			return checkReport{}, buildErr("model", name, err)
 		}
 		cfg := check.Config[S]{
 			MaxDepth: o.cfg.MaxDepth, MaxStates: o.cfg.MaxStates, MaxHeapBytes: o.cfg.MaxHeapBytes,
@@ -259,9 +290,12 @@ func AddSolveFunc[V any](r *Registry, name, desc string, decl []Param, build fun
 	if err := validate(name, decl, r.solveNames()); err != nil {
 		return err
 	}
+	if build == nil {
+		return fmt.Errorf("%w: problem %q: build is nil", ErrRegistration, name)
+	}
 	decl = append([]Param(nil), decl...)
 	def, _ := params(decl, nil)
-	p, err := build(def)
+	p, err := callBuild(build, def)
 	if err == nil {
 		err = varNames(p)
 	}
@@ -269,12 +303,12 @@ func AddSolveFunc[V any](r *Registry, name, desc string, decl []Param, build fun
 		return fmt.Errorf("%w: problem %q: default parameters: %v", ErrRegistration, name, err)
 	}
 	run := func(ctx context.Context, o solveOpts) (solveReport, error) {
-		q, err := build(o.params)
+		q, err := callBuild(build, o.params)
 		if err == nil {
 			err = varNames(q)
 		}
 		if err != nil {
-			return solveReport{}, usageError{fmt.Errorf("problem %q: %w", name, err)}
+			return solveReport{}, buildErr("problem", name, err)
 		}
 		switch hasBnB := q.Prune != nil || q.Bound != nil; {
 		case o.strategy == strategyBnB && !hasBnB:

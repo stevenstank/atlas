@@ -17,7 +17,8 @@ Exit codes:
   1    conclusive negative  check Violation, solve Infeasible
   2    usage error, unknown name, or invalid configuration
   3    inconclusive         check Bounded or Incomplete, solve BestFound or NoneFound
-  4    model error          the model or problem panicked or broke its contract
+  4    model error          the model or problem (or its build function)
+                            panicked or broke its contract
   5    internal error
   130  a second interrupt ended the run without a report
 
@@ -65,7 +66,9 @@ Flags:
 	"list": `Usage: {prog} list [--format text|json]
 
 Lists the registered models (for check) and problems (for solve), with
-their invariants, parameters, and default parameter values.
+their invariants, parameters, and default parameter values. A problem's
+variable count, sense, and strategies are those of its default parameters;
+other parameter values may change them.
 `,
 	"version": `Usage: {prog} version [--format text|json]
 
