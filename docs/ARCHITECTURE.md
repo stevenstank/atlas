@@ -112,29 +112,62 @@ include an aliasing detector (TESTING.md §3).
 **Responsibility:** decide whether a state is new and assign it a dense
 `StateID uint32` (or `uint64` if 4G states becomes reachable).
 
-Baseline (D-002, D-003): key bytes come from `AppendKey` into a reused buffer.
-The visited map is `map[string]StateID`. Go's map hashes the key and compares
-full strings, so identity is exact and collisions are handled correctly with no
-extra code. The string conversion copies the key once, for new states only,
-when the key is stored (Go does not allocate for a map *lookup* with
-`m[string(b)]`).
+Key bytes come from `AppendKey` into a reused buffer. The visited set
+(`core.Store`, D-002, D-003) has two parts:
 
-Per-state metadata lives in parallel slices indexed by `StateID`:
+- **Key arena.** A new state's key is copied once into an append-only arena
+  of byte chunks. The first chunk is 256 B, and each new chunk doubles, up to
+  1 MiB. A key larger than the next chunk gets a chunk of exactly its length.
+  Keys are never moved or freed during a run. The store does not retain the
+  caller's buffer.
+- **Open-addressing table.** A `[]uint64` with linear probing, a power of two
+  long, doubled before an `Add` would take it above 3/4 full. A slot is 0
+  (empty) or `tag<<32 | (id+1)`, where the tag is the high 32 bits of the
+  key's `hash/maphash` hash. A key's probe starts at `tag & mask`, so growth
+  re-places slots from their tags alone. The table holds no pointers.
+
+`Lookup` hashes the key and probes. On a tag match it compares the stored key
+bytes with the key, in full, and reports the state as present only if they are
+equal. A hash or tag match is never identity, so collisions cannot merge
+distinct states.
+
+Per-state data lives in parallel slices indexed by `StateID`:
 
 ```go
+ref    []uint64    // key: chunk index << 32 | offset in the chunk
+klen   []uint32    // key: length
 parent []StateID   // NoParent for initial states
 edge   []uint32    // ordinal of the step in parent's Next emission (or Init index)
 depth  []uint32    // needed for depth bounds and MaxDepth (a per-level counter would also work)
 ```
 
-Alternatives to measure in Phase 4 (not decided):
+Invariants:
 
-| Option                             | Exact? | Memory/state (est., *unmeasured*)  | Notes |
+- identity is the exact canonical key;
+- `StateID`s are dense and assigned in admission order, starting at 0;
+- `parent`, `edge`, and `depth` are written once, at admission, and never
+  change;
+- the hash seed is random per `Store` but affects only table positions, never
+  which IDs are assigned or any result (D-006).
+
+**Key-size limit.** A key may be at most `math.MaxUint32` bytes (4 GiB − 1),
+because its length is stored as a `uint32`. `Store.Add` panics with
+`core: key longer than 4 GiB` for a longer key rather than truncating it.
+Because the panic comes from engine code, `check.Run` lets it propagate to the
+caller instead of reporting a `ModelError`.
+
+`Store.Key` returns a copy of the stored key. The engine uses it only with
+`DetectMutation` and when replaying traces.
+
+Layouts considered in Phase 4 (D-003). The first two rows were measured; the
+others were not built:
+
+| Option                             | Exact? | Memory/state                       | Notes |
 |------------------------------------|--------|------------------------------------|-------|
-| `map[string]StateID` (baseline)    | yes    | key + ~string header + map overhead| simplest; GC scans string pointers |
-| Arena of key bytes + open-addressing table of (hash, offset) | yes | key + ~12–16 B | far fewer GC pointers; needs custom code |
-| Fixed-width keys packed in `[]uint64` | yes | key only + table | only for models whose keys fit a known width |
-| Fingerprint-only set (TLC-style)   | **no** | 8 B                                | probabilistic; opt-in only, results labeled |
+| `map[string]StateID` (former baseline) | yes | key + ~string header + map overhead| replaced 2026-11-30; GC scans string pointers |
+| Arena of key bytes + open-addressing table of (tag, ID) (**current**) | yes | key + 12 B + table slots (8 B each, ≤ 3/4 full) | no GC pointers in the table; 5–38% lower peak RSS on the suite |
+| Fixed-width keys packed in `[]uint64` | yes | key only + table (est., *unmeasured*) | only for models whose keys fit a known width |
+| Fingerprint-only set (TLC-style)   | **no** | 8 B (est.)                         | probabilistic; opt-in only, results labeled |
 
 ### 3.3 Frontier
 

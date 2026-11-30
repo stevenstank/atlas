@@ -14,7 +14,8 @@ accepted D-010 and D-013 at the Phase 2 review, and on 2026-10-06
 D-014 for benchmark B7 and D-007 for the Phase 3 baseline (D-007 amended on
 2026-10-14). On 2026-10-21 the owner accepted D-015, the dependency
 direction of D-009, D-016, and D-017. The other records keep the
-status shown in their headings. On 2026-10-22 the owner accepted D-018.
+status shown in their headings. On 2026-10-22 the owner accepted D-018. On
+2026-11-30 the owner accepted D-003's Phase 4 visited-set layout.
 
 ## Phase 0 decisions (accepted 2026-10-04)
 
@@ -27,7 +28,7 @@ of those four blocks Phase 1, so they are not listed.
 |----|-------------------|-----------|-------------------------|------------------|
 | D-001 | `Model[S, A]` with `Init`, `Next`, `AppendKey(buf, s)`, using a push-style API. **Accepted: 3b** `emit func(A, S) bool` (not chosen: 3a `emit func(A, S)`, 4 `iter.Seq2[A, S]`). Emitted states are immutable and owned by the engine. | Action labels for traces; no slice allocated per state. 3b and 4 also let the engine stop a model early and detect emissions after a stop. | `Next(s) []S`; `Actions` + `NextState` (Stateright). | 3a can never interrupt a model's `Init`/`Next` call: work is wasted, and an endlessly emitting call hangs the run. 3b and 4 rely on models honoring the stop; 4's misuse detection is gc behavior, not spec. 3b and 4 put a stop obligation on every model. Models must copy before mutating. |
 | D-002 | Identity = exact canonical byte key. No fingerprint-only mode in Phases 1–4. | Exact verdicts. Hash collisions cannot cause missed states. Works for any state shape. | `S comparable` with `map[S]ID`; 64-bit fingerprints (TLC-style). | Cost of encoding every successor. The model author must make the key injective and canonical. Helper encoders are needed. |
-| D-003 | Baseline: `map[string]StateID` + `parent`/`edge`/`depth` slices + FIFO of `(ID, S)`. Optimized layout deferred. | Simplest correct design, using the map's built-in collision handling. Measure before redesigning. | Arena + open addressing; packed fixed-width keys; frontier stores IDs and decodes. | Higher memory per state and GC pressure, both known up front. Phase 4 may replace it, behind the same semantics. |
+| D-003 | Baseline: `map[string]StateID` + `parent`/`edge`/`depth` slices + FIFO of `(ID, S)`. Optimized layout deferred. **Amended 2026-11-30:** the visited set is now a chunked key arena + open-addressing table with exact key comparison; the frontier is unchanged. | Simplest correct design, using the map's built-in collision handling. Measure before redesigning. | Arena + open addressing; packed fixed-width keys; frontier stores IDs and decodes. | Higher memory per state and GC pressure, both known up front. Phase 4 may replace it, behind the same semantics. |
 | D-004 | Single-threaded BFS only in Phase 1. DFS later, only if measured to be needed. | BFS alone guarantees shortest traces. | DFS; iterative deepening; random simulation. | Wide models may exhaust memory in the frontier. |
 | D-005 | Store `(parent, edge ordinal)` per state; rebuild traces by replaying `Next`. | About 8 B/state. Replay also detects nondeterminism. | Store `(parent, action)`; store full states. | Trace building costs extra `Next` calls. Requires deterministic models, which D-006 requires anyway. |
 | D-006 | Pure model + same config + single-threaded BFS ⇒ identical verdict, trace, and counted stats. Order comes only from `Init`/`Next`. | Reproducible bugs and regression tests; replay depends on it. | Weaker contract (verdict only); seeded randomized order. | Constrains parallelism (D-008) and any randomized data structure. Timing-cut runs are excluded from the contract. |
@@ -195,7 +196,7 @@ Phase 3 measures how much.
 test build (TESTING.md §3). Key-injectivity property tests for every
 reference model.
 
-## D-003 Visited set and frontier design — Accepted (2026-10-04) for the baseline layout; optimized layout Unresolved
+## D-003 Visited set and frontier design — Accepted (2026-10-04) for the baseline layout; visited-set layout amended and accepted (2026-11-30)
 
 **Context.** These two structures dominate memory and are likely CPU hot spots
 (unmeasured).
@@ -214,6 +215,66 @@ correctness.
 
 **Validation.** The Phase 3 baseline measurements, and Phase 4 A/B tests on
 the fixed suite with identical semantic results.
+
+**Amendment (2026-11-30): visited-set layout — Accepted.** Phase 4 profiles
+showed `Store.Lookup` and `Store.Add` taking 64–78% of engine CPU, with lookup
+and map-growth cost per state rising with the state count (B2 k=20 → k=40).
+The visited set (`core.Store`) is now:
+
+- **Key arena.** Each admitted key is copied into an append-only arena of
+  byte chunks. The first chunk is 256 B, and each new chunk doubles, up to
+  1 MiB. A key that does not fit the next chunk gets a chunk of exactly its
+  length. Keys are never moved or freed during a run, and the caller's buffer
+  is not retained. Per state, the store keeps a chunk reference
+  (`chunk<<32 | offset`) and a `uint32` key length.
+- **Open-addressing table.** A `[]uint64` table with linear probing. Its
+  length is a power of two, and it doubles before an `Add` would take it
+  above 3/4 full. A slot is 0 (empty) or `tag<<32 | (id+1)`.
+- **Stored hash tags.** The tag is the high 32 bits of the key's
+  `hash/maphash` hash, and a key's probe starts at `tag & mask`. Growing the
+  table re-places slots from their stored tags, without reading keys again.
+  The table holds no pointers, so the GC does not scan it.
+- **Exact byte comparison.** A tag match is only a candidate. `Lookup`
+  reports a state as present only when the stored key bytes equal the lookup
+  key in full (`bytes.Equal`). Hash collisions, including equal tags, cannot
+  merge distinct states (D-002).
+
+Invariants, unchanged from the baseline:
+
+- identity is the exact canonical key (D-002);
+- `StateID`s are dense and assigned in admission order, starting at 0;
+- `parent`, `edge`, and `depth` are parallel slices indexed by `StateID`,
+  written once at admission and never changed;
+- results do not depend on the hash seed. The seed is random per `Store`,
+  but it affects only where a key sits in the table, never which IDs are
+  assigned, the order of admission, or any result, so D-006 holds.
+
+**Key-size limit.** A key must be shorter than 4 GiB: at most
+`math.MaxUint32` (4 GiB − 1) bytes, because its length is stored as a
+`uint32`. `Store.Add` panics with `core: key longer than 4 GiB` for a longer
+key, rather than truncating it. The panic is raised in engine code, so
+`check.Run` does not report it as a `ModelError`; it propagates to the caller
+as a panic. `Lookup` of such a key reports not found. The baseline had no
+limit. No test exercises the limit, because it needs a 4 GiB key.
+
+**Other consequences.** `Store.Key` now returns a copy and allocates. The
+engine calls it only with `DetectMutation` and during trace replay; that cost
+is unmeasured. Each new key is still hashed twice, once by `Lookup` and once
+by `Add`.
+
+**Frontier.** Unchanged: a FIFO of `(ID, S)`. Storing IDs and decoding keys
+is not adopted and would need its own decision.
+
+**Validation.** `core/store_internal_test.go` checks the store against the
+baseline map layout on the engine's Lookup-then-Add protocol, under forced
+hash collisions, with empty, prefix, and multi-chunk keys. It also checks the
+table load bound. The engine conformance and reference-explorer tests pass
+unchanged. Measured on a Ryzen 7 7435HS under WSL2 with Go 1.26.1, as an
+interleaved A/B test of 2ea7f9a against the new layout (10 rounds, alternating
+order, benchstat at α = 0.05): sec/op improved on 20 of the 21 suite workloads
+(−7% to −49%; B4 no significant difference), and on held-out V1 by −15.6%.
+One-shot `atlasbench` peak RSS fell 5% to 38%. The largest runs did 3% to 19%
+more GC cycles. Data: `~/atlas-bench-data/2026-11-30-ryzen7-7435hs-wsl2-p4-candidate2/`.
 
 ## D-004 Search algorithm selection — Accepted (2026-10-04)
 
