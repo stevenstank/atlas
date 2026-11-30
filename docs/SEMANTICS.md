@@ -1,12 +1,9 @@
 # Semantics
 
-> Status: specification, implemented by `check` (Phases 1–2). Where this
-> document and the code disagree, one of them has a bug. Resolve the
-> disagreement explicitly; do not leave it.
-
-This document defines what an Atlas model-checking run means: what it explores,
-what a verdict claims, and what it does *not* claim. The optimizer has its own
-result semantics in [OPTIMIZATION.md](OPTIMIZATION.md).
+This is what a model-checking run means: what it explores, what each verdict
+claims, and what it doesn't. `check` implements it; if the two disagree, one
+of them has a bug. The optimizer's result semantics are in
+[OPTIMIZATION.md](OPTIMIZATION.md).
 
 ## 1. Models, states, and transitions
 
@@ -56,13 +53,12 @@ byte. The model is responsible for making `Key` canonical:
   `Key` must normalize them. Otherwise Atlas explores duplicates. This is safe
   but wasteful.
 
-**Hashes are not identity.** Atlas may hash keys to index its visited set. A
-hash match is only a hint: the engine must confirm identity by comparing the
-full keys. Two different states whose hashes collide are still stored and
-explored separately. Any mode that stores only fingerprints (lossy hashing, as
-TLC does) gives up this guarantee. Such a mode would be a separate, opt-in mode
-whose results are labeled probabilistic. It is not part of the initial design.
-See [DECISIONS.md](DECISIONS.md) D-002.
+**Hashes are not identity.** The visited set indexes keys by hash, but a
+hash match is only a candidate: identity is confirmed by comparing the full
+keys, so two states whose hashes collide are still stored and explored
+separately. A fingerprint-only mode, as in TLC, would give this up. Atlas has
+none; one would have to be opt-in and label its results probabilistic
+([DECISIONS.md](DECISIONS.md) D-002).
 
 *Example.* A model that stores a set of node IDs as a `[]int` must sort the
 slice inside `Key`. Otherwise `[1,2]` and `[2,1]` become two states. If the
@@ -92,21 +88,19 @@ When invariants are checked:
   enqueued. This includes initial states;
 - the invariants are evaluated in declaration order. The first failing
   invariant is the one reported for that state;
-- by default the run **stops at the first violating state discovered**
-  (`StopOnFirstViolation`, recommended default). A "collect all violations"
-  mode is possible later. Its semantics must state which trace is reported for
-  each violation.
+- the run **stops at the first violating state discovered**. There is no
+  mode that collects every violation.
 
 **Deadlock.** A reachable state with an empty `Next(s)` is a **terminal
 state**. A terminal state is *not* a violation, because many models have
 legitimate final states. Atlas always counts terminal states in the run
-statistics and prints the count in every result. This default was accepted in
-[DECISIONS.md](DECISIONS.md) D-010; there is no option to change it yet, and
-adding one would need a new decision.
+statistics and prints the count in every result (D-010). There is no option
+to treat terminal states as violations; a model that needs it can encode
+"not stuck" as an invariant over its own state.
 
 ## 6. Search order and the shortest-counterexample guarantee
 
-### BFS (initial and default algorithm)
+### BFS
 
 The engine keeps a FIFO frontier. Initial states are discovered first, in
 `Init` order. Then the engine repeatedly dequeues a state and processes its
@@ -128,9 +122,9 @@ links back gives a path of exactly that depth.
   notion of time or weight on transitions. If you need the cheapest
   counterexample under weighted steps, that is a different search (a shortest
   path algorithm such as Dijkstra's) and is not provided.
-- It holds only for single-threaded BFS. DFS, parallel exploration, and any
-  reduction technique must state separately whether they preserve it. By
-  default, assume they do not. See D-008.
+- It holds only for single-threaded BFS, the only search Atlas has. DFS,
+  parallel exploration, or a state-space reduction would each have to state
+  whether it preserves the guarantee (D-008).
 - Among several shortest counterexamples, Atlas reports the one that the
   deterministic exploration order (§7) finds first. It is *a* shortest trace,
   not a unique or canonical one.
@@ -198,8 +192,9 @@ statistics may differ between runs.
 
 The order comes from two sources, both under the model's control: `Init`
 order and `Next` order. Atlas never iterates over a Go map, or any other
-unordered structure, in a way that affects exploration order. Parallel
-exploration (Phase 6) will have its own, weaker contract. See D-008.
+unordered structure, in a way that affects exploration order. The visited
+set's hash seed is random per run, but it only decides where a key sits in
+the table, never an ID or the order of admission.
 
 **Detecting nondeterminism.** Atlas reconstructs counterexamples by
 re-executing `Next` (see [ARCHITECTURE.md](ARCHITECTURE.md)). During replay it
@@ -304,7 +299,8 @@ It does **not** prove:
 - **liveness** ("eventually X happens"), fairness, or progress properties;
 - **properties of paths** (for example "X never happens twice in a row"),
   unless the model records the needed history in the state;
-- **absence of deadlock**, unless the deadlock check was enabled;
+- **absence of deadlock.** Terminal states are counted, not reported
+  (§5);
 - **that the invariants are the right ones.** A weak invariant passes easily.
   Tests should include deliberately broken models to confirm the invariants
   can fail ([TESTING.md](TESTING.md)).

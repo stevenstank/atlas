@@ -1,7 +1,7 @@
-# Benchmark methodology
+# Benchmarks
 
-> Status: suite version 1. Result sets are in [benchmarks/](benchmarks/).
-> Every number published for Atlas must come from the procedure below.
+Suite version 1. Every published number for Atlas comes from the procedure
+below; result sets are in [benchmarks/](benchmarks/).
 
 ## 1. Principles
 
@@ -29,7 +29,7 @@
 | Time to first counterexample| wall time until `Violation` is returned, including trace reconstruction | `time` |
 | Violation detection         | wall time until the first invariant evaluation returns false, before trace reconstruction; not the time to first counterexample | `atlasbench` |
 | Peak heap                   | max sampled `/memory/classes/heap/objects:bytes` | `runtime/metrics` |
-| Peak RSS                    | max resident set size of the process | `/usr/bin/time -v` (Linux) |
+| Peak RSS                    | max resident set size of the process | `atlasbench` (`ru_maxrss`, Linux only) |
 | Bytes/state                 | peak heap ÷ states discovered | derived |
 | Allocations, bytes allocated| per run | `-benchmem` / `runtime.MemStats` |
 | GC cycles, GC CPU fraction  | per run | `runtime/metrics` |
@@ -94,14 +94,21 @@ Report the median and the confidence interval from `benchstat`. Changes within
 the noise are reported as "no significant difference".
 
 **Peak memory.** `testing.B` reuses one process, so heap peaks get mixed
-across iterations. Peak heap and RSS are therefore measured with a one-shot
-driver (proposed: `internal/bench/cmd/atlasbench`). It runs one model once per
-process, under `/usr/bin/time -v`, and repeats at least 5 times. Report the
-median.
+across iterations. Peak heap and RSS are therefore measured with the one-shot
+driver `internal/bench/cmd/atlasbench`, which runs one workload once per
+process and records peak RSS itself on Linux. Repeat at least 5 times and
+report the median.
 
 **Time to first counterexample.** Also measured with the one-shot driver, at
 least 10 runs, median, so that one-time costs are included as a user would see
 them.
+
+**Before/after comparisons.** Two sequential `testing.B` runs of the same
+build in one WSL2 session disagreed on 10 of 21 workloads, so a comparison
+between two builds interleaves them: build both test binaries, then run them
+alternately for 10 rounds, flipping which goes first, and compare with
+`benchstat` at α = 0.05. Phase 4 measured every change this way. Every run
+still checks its semantic result.
 
 **Baseline campaigns (D-007).** A baseline is one campaign of two
 independent sets, A then B, of 10 rounds. Each round runs every suite
@@ -120,7 +127,7 @@ per-iteration throughput.
 - **Provenance.** The driver is built from the checkout. Before any workload
   runs, its `go version -m` metadata must give `vcs.revision` equal to HEAD
   and `vcs.modified=false`.
-- **Build configuration.** Phase 3 measures the toolchain's default build:
+- **Build configuration.** A campaign measures the toolchain's default build:
   - **Command:** `go build -o OUTDIR/atlasbench ./internal/bench/cmd/atlasbench`,
     with no flags.
   - **Environment:** reduced (`env -i`) to `PATH` and `HOME`, plus
@@ -278,9 +285,8 @@ Stateright on Rust ports. Neither has been done.
 
 ## 10. Why there is no headline target
 
-Exploration cost per state is roughly (key encoding + hash + visited lookup +
-successor generation) per transition, plus memory per state that limits how
-many states fit. Each of these varies widely between models. Atlas sets
-**relative** goals instead, such as "Phase 4 reduces B/state on B3 against the
-Phase 3 baseline without changing any verdict". Those goals are set only after
-the Phase 3 baseline exists.
+Cost per state is roughly key encoding, hashing, visited-set lookup, and
+successor generation per transition, plus the memory each state takes. All
+of these vary widely between models, so a figure like "N states per second"
+means nothing without its model. Atlas sets relative goals instead, measured
+against its own earlier builds on the fixed suite.

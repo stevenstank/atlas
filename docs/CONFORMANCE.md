@@ -1,8 +1,8 @@
 # Conformance models
 
-> Status: hand-worked expectations, written before the engine existed.
-> Phase 1 turns each section into a test. If the engine disagrees with this
-> document, first re-check the arithmetic here, then fix whichever is wrong.
+Hand-worked expected results, written before the engine existed and run by
+`TestConformance` and the model tests. If the engine ever disagrees with this
+document, re-check the arithmetic here first, then fix whichever is wrong.
 
 The first conformance model, `Grid2`, is in [SEMANTICS.md §6](SEMANTICS.md#6-search-order-and-the-shortest-counterexample-guarantee).
 This document adds the water-jug model.
@@ -34,20 +34,6 @@ numbers.
 - **Invariant:** `NotFour: B != 4`. A state violates it when the big jug holds
   exactly 4 L.
 
-> **Revision note (2026-10-04).** An earlier version of this document used the
-> order FillSmall, FillBig, EmptySmall, EmptyBig, SmallToBig, BigToSmall. The
-> owner has specified the order above. Totals for the exhaustive run (states,
-> transitions, duplicates, max depth, dead ends) do not depend on order, and
-> they were re-verified unchanged. The expansion table and the statistics at
-> the point a violation stops the run *do* depend on order, and have changed.
-> The earlier values were correct for the earlier order. The 6-step
-> counterexample is the same under both orders.
->
-> **Revision note (2026-10-04, later).** The tuple convention changed from
-> `(s, b)` (small first) to the owner's `(B, S)` (big first). Every state was
-> swapped mechanically, then the swapped table was compared row by row with a
-> freshly generated `(B, S)` run, with no mismatches. No number changed.
-
 ### How each statistic is counted
 
 These definitions refine SEMANTICS.md §10 for this document.
@@ -56,11 +42,11 @@ These definitions refine SEMANTICS.md §10 for this document.
 |-----------|--------|
 | **Admitted** (`StatesDiscovered` in SEMANTICS.md §10) | Distinct states admitted to the visited set, including the initial state. Every admitted state is checked against the invariants. |
 | **Expanded** | States for which `Next` was called, including a state whose expansion was stopped partway by a violation or a state limit. |
-| **Init emissions / InitAdmitted / InitDuplicates** | *(D-012)* Initial-state emissions examined, distinct initial states admitted, and examined emissions of an already admitted initial state. Each water-jug and Grid2 run has 1 / 1 / 0. |
+| **Init emissions / InitAdmitted / InitDuplicates** | Initial-state emissions examined, distinct initial states admitted, and examined emissions of an already admitted initial state. Each water-jug and Grid2 run has 1 / 1 / 0. |
 | **Transitions** | Every `(action, successor)` pair emitted by `Next` and examined by the engine. Emissions after a terminal condition are not examined and not counted. Only state-changing actions are emitted, so every transition changes the state. |
 | **Duplicates** | Transitions whose successor was already in the visited set. |
-| **CutoffTransitions** | *(D-012)* Transitions from a depth-D state to a previously unseen state at depth D+1, which is not admitted. Counted per transition, not per omitted state, so two transitions to the same omitted state count twice. Always 0 without a depth limit. |
-| **StateLimitRefusals** | *(D-012)* 1 if the run ended because a previously unseen state, within the depth limit, would have exceeded the state limit N; otherwise 0. That state is not admitted or checked. The phase (initialization or expansion) is recorded. |
+| **CutoffTransitions** | Transitions from a depth-D state to a previously unseen state at depth D+1, which is not admitted. Counted per transition, not per omitted state, so two transitions to the same omitted state count twice. Always 0 without a depth limit. |
+| **StateLimitRefusals** | 1 if the run ended because a previously unseen state, within the depth limit, would have exceeded the state limit N; otherwise 0. That state is not admitted or checked. The phase (initialization or expansion) is recorded. |
 | **Dead ends** | Expanded states whose `Next` emitted nothing (`TerminalStates` in SEMANTICS.md §10). |
 | **Max depth** | The largest BFS depth among admitted states. A state's BFS depth is the length of its shortest path from the initial state. |
 
@@ -158,11 +144,10 @@ partly processed.
 It is minimal. The only states with `B = 4` are `(4,3)` at depth 6 and
 `(4,0)` at depth 7.
 
-### Expected results: bounded runs (D-012 semantics)
+### Expected results: bounded runs
 
-> **D-012 (accepted 2026-10-04).** These rows are binding. They follow
-> [DECISIONS.md](DECISIONS.md) D-012, which supersedes SEMANTICS.md §8 rules
-> 2–3. In summary: depth-D states are checked and expanded, and an unseen successor at
+> These rows follow [DECISIONS.md](DECISIONS.md) D-012 and SEMANTICS.md §8.
+> In summary: depth-D states are checked and expanded, and an unseen successor at
 > depth D+1 is refused as a `CutoffTransition`. The state limit N includes the
 > initial state, and only an unseen state that would exceed N ends the run.
 > For each successor, the checks run in this order: duplicate, then depth
@@ -271,11 +256,6 @@ as absent, not 0.
 | State limit reached during initialization ⇒ `Bounded`, incomplete initial set | M3, M4, M5 |
 | State limit equal to the reachable count with multiple initial states | M8 |
 | Empty initial set ⇒ `ModelError`, not `Exhausted` or `Bounded` | E1, E2 |
-
-> **Revision note.** In the previous version, J10, J11, and J13 showed
-> `CutOff = 1`. D-012 now defines `CutoffTransitions` as depth-limit refusals
-> only, so the state-limit refusal is counted separately as
-> `StateLimitRefusals = 1`. The totals did not change.
 
 ### Encoding sensitivity
 

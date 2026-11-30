@@ -1,41 +1,31 @@
 # Decision records
 
-Lightweight ADRs. Each record has a status:
+Each record says what was decided, what else was considered, and why. A
+record is **Accepted** once the owner agrees and code may depend on it,
+**Proposed** while it waits for that, and **Unresolved** when more evidence is
+needed. Amendments are added to the original record with their date.
 
-- **Proposed:** a recommendation exists, but the owner has not accepted it.
-- **Accepted:** agreed, and code may depend on it.
-- **Unresolved:** more evidence is needed before deciding.
-- **Superseded:** replaced by a later record (linked).
-
-On 2026-10-04 the owner explicitly accepted D-001 (option 3b), D-002, D-003
-(baseline layout), D-004, D-005, D-006, D-011, and D-012. That meets the
-Phase 0 exit criterion ([ROADMAP.md](ROADMAP.md)). On 2026-10-05 the owner
-accepted D-010 and D-013 at the Phase 2 review, and on 2026-10-06
-D-014 for benchmark B7 and D-007 for the Phase 3 baseline (D-007 amended on
-2026-10-14). On 2026-10-21 the owner accepted D-015, the dependency
-direction of D-009, D-016, and D-017. The other records keep the
-status shown in their headings. On 2026-10-22 the owner accepted D-018. On
-2026-11-30 the owner accepted D-003's Phase 4 visited-set layout.
-
-## Phase 0 decisions (accepted 2026-10-04)
-
-**All rows below are Accepted.** D-007 and D-009 were Proposed, and D-008
-and D-010 Unresolved, at the time (D-010 was accepted on 2026-10-05 and D-007
-on 2026-10-06). None
-of those four blocks Phase 1, so they are not listed.
-
-| ID | Decision | Rationale | Alternatives considered | Key consequences |
-|----|-------------------|-----------|-------------------------|------------------|
-| D-001 | `Model[S, A]` with `Init`, `Next`, `AppendKey(buf, s)`, using a push-style API. **Accepted: 3b** `emit func(A, S) bool` (not chosen: 3a `emit func(A, S)`, 4 `iter.Seq2[A, S]`). Emitted states are immutable and owned by the engine. | Action labels for traces; no slice allocated per state. 3b and 4 also let the engine stop a model early and detect emissions after a stop. | `Next(s) []S`; `Actions` + `NextState` (Stateright). | 3a can never interrupt a model's `Init`/`Next` call: work is wasted, and an endlessly emitting call hangs the run. 3b and 4 rely on models honoring the stop; 4's misuse detection is gc behavior, not spec. 3b and 4 put a stop obligation on every model. Models must copy before mutating. |
-| D-002 | Identity = exact canonical byte key. No fingerprint-only mode in Phases 1–4. | Exact verdicts. Hash collisions cannot cause missed states. Works for any state shape. | `S comparable` with `map[S]ID`; 64-bit fingerprints (TLC-style). | Cost of encoding every successor. The model author must make the key injective and canonical. Helper encoders are needed. |
-| D-003 | Baseline: `map[string]StateID` + `parent`/`edge`/`depth` slices + FIFO of `(ID, S)`. Optimized layout deferred. **Amended 2026-11-30:** the visited set is now a chunked key arena + open-addressing table with exact key comparison; the frontier is unchanged. | Simplest correct design, using the map's built-in collision handling. Measure before redesigning. | Arena + open addressing; packed fixed-width keys; frontier stores IDs and decodes. | Higher memory per state and GC pressure, both known up front. Phase 4 may replace it, behind the same semantics. |
-| D-004 | Single-threaded BFS only in Phase 1. DFS later, only if measured to be needed. | BFS alone guarantees shortest traces. | DFS; iterative deepening; random simulation. | Wide models may exhaust memory in the frontier. |
-| D-005 | Store `(parent, edge ordinal)` per state; rebuild traces by replaying `Next`. | About 8 B/state. Replay also detects nondeterminism. | Store `(parent, action)`; store full states. | Trace building costs extra `Next` calls. Requires deterministic models, which D-006 requires anyway. |
-| D-006 | Pure model + same config + single-threaded BFS ⇒ identical verdict, trace, and counted stats. Order comes only from `Init`/`Next`. | Reproducible bugs and regression tests; replay depends on it. | Weaker contract (verdict only); seeded randomized order. | Constrains parallelism (D-008) and any randomized data structure. Timing-cut runs are excluded from the contract. |
-| D-011 | Module `github.com/stevenstank/atlas` (**assumes** that GitHub location); `go 1.26`; packages `core`, `check`, `models`, `internal/bench`. | One module keeps things simple. The directive matches the tested toolchain. | Another host or path; a lower directive such as `go 1.23` for wider compatibility. | The path is costly to change after imports exist. The directive sets the minimum Go version for every user. |
-| D-012 | Depth limit D = maximum admitted depth. Depth-D states are checked and expanded; unseen successors at D+1 are refused as `CutoffTransitions`. State limit N includes the initial state; only an unseen in-depth state that would exceed N ends the run (`StateLimitRefusals = 1`). Check order: duplicate → depth → state → admit and check. `Bounded` only after normal completion with ≥ 1 cutoff, or at a state-limit refusal; interruption after a cutoff ⇒ `Incomplete`; `Violation` only for admitted, checked states. One limit reason per run is derived under FIFO BFS, not assumed. Multiple initial states use the same check order (a refusal during `Init` ends the run). Counters count only examined emissions; identities I1–I4 have explicit preconditions. Invalid limits are a caller error, not `ModelError`. | `Bounded` is never spurious; limits that don't matter yield `Exhausted`; deterministic with both limits; fixes a rule that cannot be implemented. | Don't expand depth-D states (always `Bounded`); admit D+1 without expanding; end at the N-th state; state check before depth check. | One extra BFS level of `Next` calls under a depth limit. Two new statistics. SEMANTICS/ARCHITECTURE/TESTING edits on acceptance. |
-
----
+| ID | Decision | Status |
+|----|----------|--------|
+| D-001 | Push-style `Model[S, A]` with `emit` returning `bool`; the callback contract | Accepted 2026-10-04, amended 2026-10-21 |
+| D-002 | State identity is the exact canonical byte key | Accepted 2026-10-04 |
+| D-003 | Visited set and frontier layout | Accepted 2026-10-04, visited set amended 2026-11-30 |
+| D-004 | Single-threaded BFS only | Accepted 2026-10-04 |
+| D-005 | Traces rebuilt from `(parent, edge)` by replay | Accepted 2026-10-04 |
+| D-006 | Determinism contract | Accepted 2026-10-04 |
+| D-007 | Benchmark baselines and the Holm-corrected agreement rule | Accepted 2026-10-06, amended 2026-10-14 |
+| D-008 | Parallelism | Unresolved |
+| D-009 | `optimize` does not depend on `check`, nor they on it | Accepted 2026-10-21 |
+| D-010 | Terminal states are not violations | Accepted 2026-10-05 |
+| D-011 | Module path, `go 1.26`, package layout | Accepted 2026-10-04 |
+| D-012 | Depth and state limits, check order, statuses, counting | Accepted 2026-10-04 |
+| D-013 | Printed results and traces | Accepted 2026-10-05 |
+| D-014 | TaskQueue holds up to 8 tasks | Accepted 2026-10-06 |
+| D-015 | `optimize` API, exhaustive search | Accepted 2026-10-21 |
+| D-016 | Branch-and-bound | Accepted 2026-10-21 |
+| D-017 | Runnable examples | Accepted 2026-10-21 |
+| D-018 | v0.x compatibility policy | Accepted 2026-10-22 |
+| D-019 | CLI and `check.Result` bound accessors | Proposed 2026-12-01 |
 
 ## D-001 Model interface and state ownership — Accepted (2026-10-04): option 3b, amended (2026-10-21)
 
@@ -150,25 +140,16 @@ the run, as under every option.
   D-012 counting rule: a nested emission is never counted, and the
   emission it interrupted is counted only if it was already examined.
 
-Bound and initialization semantics (D-012) are the same under all three options. Only
-the handling of emissions after termination differs (D-012, Initialization
-rule 7).
-
 **Trade-offs.** 3a is the simplest for model authors, but it can never
-interrupt a model's call (see the consequences above). 3b and 4 let a
-cooperating model stop early, and they detect some contract violations, but
-every model must honor the stop signal. 4's detection relies on gc behavior,
-not the language spec.
-**Effect on current text:** SEMANTICS.md §8 says one call to `Next` "always
-completes once it has started". That is true under 3a, but under 3b or 4 a
-violation or refusal ends the call early. Update that sentence when D-001 is
-decided. Callbacks and iterators are less familiar
-to new Go users than returned slices. Generics rule out mixing different
-model types behind one interface value, which no current requirement needs.
+interrupt a model's call. 3b and 4 let a cooperating model stop early and
+detect some contract violations, but every model must honor the stop
+signal, and 4's detection relies on gc behavior rather than the language
+spec. Callbacks are less familiar to new Go users than returned slices.
+Generics rule out mixing different model types behind one interface value,
+which nothing needs.
 
-**Validation.** Write the Phase 0 tiny model (`Grid2`) and one protocol model
-in options 3a, 3b, and 4, and compare readability and allocations per
-expansion with `testing.AllocsPerRun`.
+**Validation.** The callback-contract tests in `check/callback_lifetime_test.go`
+and the `TestRegression_*` cases in `check/behavior_test.go`.
 
 ## D-002 State identity and canonicalization — Accepted (2026-10-04)
 
@@ -315,8 +296,8 @@ iteration order affect exploration.
 **Trade-offs.** This constrains future parallelism (D-008) and any use of
 randomized data structures.
 
-**Validation.** Run each reference model N times, and under different
-`GOMAXPROCS` values, and compare results byte for byte.
+**Validation.** `TestDeterminism` and the model tests compare repeated runs
+in full, `WallTime` aside.
 
 ## D-007 Benchmark baselines — Accepted (2026-10-06), amended (2026-10-14)
 
@@ -425,17 +406,13 @@ imports no Atlas package and that `core` and `check` do not import
 **Options.** Treat terminal states as violations by default (as TLC does), or
 treat them as allowed by default with an opt-in check.
 
-**Recommendation (tentative).** Allowed by default, and always counted in the
+**Recommendation.** Allowed by default, and always counted in the
 statistics. Many simple reference models end in legitimate terminal states.
 
 **Trade-offs.** Users who expect TLC's behavior may miss deadlocks. This is
 mitigated by printing the terminal-state count in every result.
 
-**Validation.** Owner decision. A test model with a deliberate deadlock is
-needed in either case.
-
-**Phase 2 review (2026-10-05) — for the owner to decide.** Evidence from
-the three Phase 2 models, correct variants:
+**Evidence from the Phase 2 models** (correct variants):
 
 | Model | Terminal states | Meaning |
 |-------|-----------------|---------|
@@ -443,15 +420,9 @@ the three Phase 2 models, correct variants:
 | Alternating-bit protocol | exactly 1 at every size | all messages delivered and acknowledged, channels empty |
 | Task queue | Crashes+1 at every size | all tasks acked, workers idle (they differ only in crashes left) |
 
-Every terminal state is a legitimate end of a bounded run. None is a
-deadlock. Under a TLC-style default, all three correct models would report a
-violation, and each would need an explicit opt-out. Recommendation
-unchanged: **allowed by default**, terminal count always printed (done:
-`Result.String`, D-013). An opt-in check (for example a `Config` field that
-treats terminal states as violations, with a predicate for legitimate ends)
-can be added when a model needs it. That is new public API and is not built.
-Still needed in either case: a model with a deliberate deadlock. D-010 stays
-**Unresolved** until the owner decides.
+Every terminal state is a legitimate end of a bounded run. Under a TLC-style
+default, all three correct models would report a violation and need an
+explicit opt-out.
 
 **Decision (accepted 2026-10-05).** A terminal state is **not** a violation by
 default. The existing behavior stays: terminal states are counted in
@@ -498,12 +469,8 @@ proposed.
 
 **Package layout.** One module. Packages: `core`, `check`, `models`,
 `internal/bench`, and later `optimize`. No public `cmd/` until a CLI is
-justified. The one-shot benchmark driver proposed in
-[BENCHMARKS.md](BENCHMARKS.md) §5 lives under `internal/` and is not a public
-CLI.
-
-**Validation.** The owner approves the module path and the `go` directive
-before Phase 1 creates `go.mod`.
+justified. The benchmark driver `atlasbench` lives under `internal/` and is
+not a public CLI. D-019 later added `cli` and `cmd/atlas`.
 
 ## D-012 Completion status under depth and state bounds — Accepted (2026-10-04)
 
@@ -539,9 +506,10 @@ a limit is not, by itself, evidence that anything was omitted.
 State limit: (i) end the run as soon as the N-th state is admitted, or **(ii)
 end it only when an unseen state would exceed N.**
 
-Proposed: **(b) + (ii)**, specified below.
+Chosen: **(b) + (ii)**, specified below. SEMANTICS.md §8 and §10 carry the
+same rules in their final form.
 
-### Rules (accepted; SEMANTICS.md §8 and §10 still need the text folded in)
+### Rules
 
 **Terms.** *Admitted* means inserted into the visited set (counted in
 `StatesDiscovered`). Every admitted state is checked against the invariants
@@ -647,7 +615,7 @@ otherwise. Both counters are always reported.
 
 Nothing in the decision records restricts a model to one initial state.
 `Init` may emit any number of states, in a deterministic order, including
-repeats. Proposed rules:
+repeats. The rules:
 
 1. **Depth.** Every initial state has depth 0. Because D ≥ 0, the depth check
    never refuses an initial state.
@@ -672,12 +640,9 @@ repeats. Proposed rules:
    already ended the run (violation, refusal, empty initial set, or model
    error). This is acceptable for Phase 1 and would need revisiting for very
    large initial sets.
-7. **How the model's `Init` call stops after a violation or refusal depends
-   on D-001.** Under 3a, `Init` keeps running and the engine discards its
-   remaining emissions uncounted. Under 3b, the engine returns `false` and
-   the model must return. Under 4, the engine leaves its `range` loop. A
-   later emission is handled as described in D-001 for each option. Rules
-   1–6 and 8 do not depend on the choice.
+7. **Stopping `Init`.** After a violation or refusal, `emit` returns `false`
+   and the model must return (D-001). A later emission is a contract
+   violation.
 8. **Empty initial set.** If `Init` returns having emitted nothing
    (`InitEmissions = 0`), the run ends with **`ModelError`** ("no initial
    states"). The model contract requires at least one initial state.
@@ -695,7 +660,7 @@ repeats. Proposed rules:
 
 ### Statistics and accounting identities
 
-Proposed counters. Every one counts only what the engine **observed**:
+Every counter counts only what the engine **observed**:
 
 | Counter | Counts |
 |---------|--------|
@@ -719,9 +684,8 @@ before that. Therefore:
 - an admitted state is counted **before** its invariants run. A violation,
   or a panic inside an invariant (`ModelError`), leaves it counted as
   admitted;
-- emissions the engine never received (the model stopped early) or
-  discarded after a terminal condition (3a) are not examined and appear in
-  no counter.
+- emissions the engine never received, because the model stopped early,
+  appear in no counter.
 
 These counters are maintained only by engine code, so the rule holds on
 every run, including `ModelError` runs, with one exception: a contract
@@ -738,21 +702,16 @@ refusal happened in that phase, else 0.
 | I3 | `Admitted` = the number of reachable states, and `Transitions` = the number of `(action, successor)` pairs emitted by `Next` summed over all reachable states. Every emitted pair counts, even when distinct actions lead to the same successor; this is not the number of distinct destination states. | only `Exhausted` runs, where every admitted state was fully expanded and nothing was refused. |
 | I4 | `Transitions` = Σ over admitted states of the number of their successors | runs that ended **normally**: `Exhausted`, or `Bounded` (`DepthLimit`). Not after a violation, a state-limit refusal, an interruption, or a model error, where the last expansion may be partial and the frontier unexpanded. |
 
-The current normative identity (SEMANTICS.md §10) is I2 with no cutoff or
-refusal terms and `|Init distinct|` for `InitAdmitted`. It holds for runs with
-no depth or state limit configured.
-
 ### Invalid configuration
 
 Invalid limits, such as N = 0, D < 0, or a negative timeout, are a **caller
 error, not a model error**. `ModelError` means the model's code misbehaved.
-Proposal: reject invalid configuration before `Init` is called, report it
-separately from the five outcomes, and examine no state. A limit that is
-*unset* means "no limit", and must be distinguishable from 0. D = 0 is valid:
-it admits and expands only initial states. The error type and API shape are
-deliberately left open (D-001, ARCHITECTURE.md §3.7).
+Invalid configuration is rejected before `Init` is called, reported
+separately from the five outcomes (`check.ErrInvalidConfig`), and examines no
+state. An *unset* limit means "no limit" and is distinct from 0
+(`check.Max`). D = 0 is valid: it admits and expands only initial states.
 
-### Run outcomes under this proposal
+### Run outcomes
 
 Every run ends with exactly one outcome. The question is how the run ended,
 not only what was observed along the way.
@@ -795,7 +754,7 @@ points:
 1. **C0, once before `Init` is called.** If it fires, the result is
    `Incomplete` with every count 0, and `Init` is never called.
 2. **Before dequeues 1, 1+K, 1+2K, …**, where dequeues are numbered from 1
-   and K ≥ 1 is the configured interval (ARCHITECTURE.md §3.9). If it fires,
+   and K ≥ 1 is `Config.CheckInterval`. If it fires,
    the result is `Incomplete`, with the counts observed so far.
 3. **No check without a dequeue.** If the frontier is empty, no dequeue
    happens and therefore no check. The run has completed normally
@@ -847,34 +806,19 @@ Every case, with model, limits, outcome, admitted count, and cutoff count, is
 in [CONFORMANCE.md](CONFORMANCE.md): water jugs J3–J20 and Grid2 G2–G6. All
 were verified with a throwaway script that implements the check order above.
 
-### Consequences if accepted
+### Consequences
 
-- **Correctness:** `Bounded` is never reported spuriously. A limit that turns
-  out not to matter yields the true and stronger `Exhausted`.
-- **Cost:** at most one extra BFS level of `Next` calls and visited-set
-  lookups under a depth limit, with no insertions. A state limit adds one
-  comparison per unseen successor.
-- **Implementation:** the five-step check order, two counters, and one status
-  rule. The state limit stops inside an expansion, as violations already do,
-  so SEMANTICS.md §8's sentence "limits are checked between state expansions"
-  must be narrowed to time, memory, and cancellation.
-- **Edits required on acceptance** (done: markers updated 2026-10-04; rule
-  text folded into SEMANTICS.md §8 and §10 and ARCHITECTURE.md §2 and §3.9 on
-  2026-10-05): SEMANTICS.md §8 rules 2–3, its status
-  table row for `Bounded`, its Grid2 bound example, and §10 (new counters,
-  identities I1–I4, and replacing "repeated `Init` entries are ignored" with
-  `InitDuplicates`); ARCHITECTURE.md §2 (the data flow: initial duplicates
-  counted, the depth and state checks, cutoffs, the empty-`Init` check) and
-  §3.9 (the check schedule); and removing the pending-decision
-  notes ("Pending decision", "pending D-012", "*(D-012)*") from SEMANTICS.md,
-  ARCHITECTURE.md, TESTING.md §6–§7, and CONFORMANCE.md.
+- `Bounded` is never reported spuriously. A limit that turns out not to
+  matter yields the true and stronger `Exhausted`.
+- A depth limit costs at most one extra BFS level of `Next` calls and
+  visited-set lookups, with no insertions. A state limit adds one comparison
+  per unseen successor.
+- The state limit stops a run inside an expansion, as a violation does;
+  only time, memory, and cancellation are checked between expansions.
 
 ### Validation
 
-The CONFORMANCE.md bound tables and the named tests in TESTING.md §7. In
-random-graph differential tests, use limits equal to the reference
-explorer's maximum depth and to its exact state count (expect `Exhausted`),
-and one less than each (expect `Bounded`).
+The CONFORMANCE.md bound tables, run by `TestConformance` (TESTING.md §7).
 
 ## D-013 Readable results and traces — Accepted (2026-10-05)
 
@@ -923,7 +867,7 @@ not give a large space.
 
 **Context.** Phase 5 starts with exhaustive search over assignment problems
 (OPTIMIZATION.md §2 shape (a), §4), which needs a public API. OPTIMIZATION.md
-§2 sketches one as "illustrative only".
+§2 only sketched one at the time.
 
 **Implemented (owner authorized Phase 5 work, 2026-10-21).** Package
 `optimize`: `Solve(ctx, Problem[V], Config) (Result[V], error)`.
@@ -948,8 +892,7 @@ not give a large space.
   shared with `check`.
 - Exhaustive search evaluates each assignment once, so it does not detect a
   nondeterministic `Feasible` or `Objective`; the result then reflects the
-  values returned on that single call. (OPTIMIZATION.md §3 lists
-  nondeterminism under `ModelError`; this search does not report it.)
+  values returned on that single call.
 
 **Choices made here, not in earlier records.** A zero `Sense` and an empty
 domain are caller errors (an empty domain would otherwise "prove"
@@ -1000,9 +943,9 @@ without `VerifyPruning`: an invalid callback then can make `Optimal` or
 
 ## D-017 Runnable examples as the first release-packaging item — Accepted (2026-10-21)
 
-**Context.** ROADMAP Phase 6 lists release packaging ("examples compile").
-VISION's success criteria include a newcomer writing a small model and
-reading its counterexample without help. The repository had no examples.
+**Context.** ROADMAP Phase 6 lists release packaging ("examples compile"),
+and a newcomer should be able to write a small model and read its
+counterexample without help. The repository had no examples.
 
 **Proposal (implemented).** Go `Example` functions, which `go test` runs and
 whose `// Output:` it compares, so an example that drifts from the engine
@@ -1132,6 +1075,10 @@ first tag: cleaner, but an API change that Phase 4 or D-009 might immediately
 reshape again. No policy until v1: leaves users unable to tell a patch from a
 break. Starting at v1: not justified while D-003, D-008, and D-009 are open.
 
+**Since then.** D-003's visited-set layout was decided on 2026-11-30; the
+store's API did not change, and it stays uncovered. D-019 added the public
+package `cli`, which this policy covers.
+
 ## D-019 Command-line interface and `check.Result` bound accessors — Proposed (2026-12-01)
 
 **Context.** The CLI milestone exposes `check` and `optimize` from the
@@ -1185,9 +1132,11 @@ are covered like the rest of `check`. Help and text wording is not covered.
 - *Other check strategies.* `check` implements BFS only (D-004), which is
   what guarantees shortest counterexamples. `--strategy` accepts only `bfs`
   until a DFS or other search is decided under D-004.
-- *A heap limit for `solve`.* `optimize.Config` has no memory limit, and
-  adding one needs a new `optimize.StopReason`, which D-018 records as new
-  practice for enumerations. The search itself uses O(variables) memory.
+- *A heap limit for `solve`.* `optimize.Config` has no memory limit. Adding
+  one means a new `optimize.Config` field and a new `StopReason` value. D-018
+  allows both as additions, but they change the `optimize` API and belong in
+  their own decision. The search itself uses O(variables) memory, so the
+  heap only grows through the user's callbacks.
 - *Instant cancellation.* Cancellation is observed between steps; a callback
   that blocks can only be ended by the second interrupt.
 - *Building user packages on the fly* (`atlas check ./pkg`): needs the Go

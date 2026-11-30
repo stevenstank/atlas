@@ -1,12 +1,10 @@
-# Prior art and positioning
+# Prior art
 
-> Status: research notes, gathered 2026-10-04 from each project's public README
-> and API docs. **Verified** means stated in the cited source. **Assessment**
-> means it is our own interpretation or a design proposal. Re-check these facts
-> before relying on them, because projects change.
-
-None of these tools is interchangeable with the others, and Atlas does not
-replace any of them.
+Notes gathered on 2026-10-04 from each project's README and API docs, while
+the design was being settled. **Verified** means the cited source says it;
+**Assessment** is our reading. Projects change, so re-check before relying on
+any of it. None of these tools replaces another, and Atlas replaces none of
+them.
 
 ## TLA+ tools / TLC
 
@@ -24,19 +22,16 @@ Source: <https://github.com/tlaplus/tlaplus>,
   deepening (`-dfid`), and random simulation (`-simulate`, `-depth`).
 - It checks safety and liveness properties of TLA+ specifications.
 
-**Unverified (from memory, re-check):** at the end of a run, TLC reports an
-estimated probability that a fingerprint collision caused it to miss states.
-
 **Relevant to Atlas (assessment)**
 - Storing fingerprints only, without full states, saves a great deal of memory,
   but it makes exhaustiveness probabilistic. Atlas's default is exact
   identity. A fingerprint mode would be opt-in and its results labeled
   probabilistic (D-002).
-- Disk-backed queues and visited sets are a proven way to scale. Atlas defers
-  them (non-goal for the initial release).
-- TLC sets the standard for clear reporting of distinct states, generated
-  states, and queue size. Atlas's statistics follow similar definitions so
-  that numbers can be compared fairly later.
+- Disk-backed queues and visited sets are a proven way to scale. Atlas keeps
+  everything in memory.
+- TLC reports distinct states, generated states, and queue size. Atlas's
+  statistics use similar definitions, so numbers could be compared if a
+  comparison is ever published (BENCHMARKS.md §9).
 
 **Scope difference:** TLC checks specifications written in TLA+, a
 mathematical language with temporal logic. Atlas checks models written as Go
@@ -64,20 +59,17 @@ Source: <https://github.com/stateright/stateright>,
 **Relevant to Atlas (assessment)**
 - This is the closest analogue: a model written in a general-purpose language,
   checked by an embedded checker. Separating `actions` from `next_state` gives
-  readable action labels in traces. Atlas proposes the same idea in a single
+  readable action labels in traces. Atlas gets the same labels from a single
   callback (D-001).
-- Stateright's documentation states the same single-threaded caveat on
-  shortest paths that Atlas's SEMANTICS.md does. Atlas states it as well.
+- Stateright documents the same single-threaded caveat on shortest paths that
+  SEMANTICS.md §6 does.
 - `within_boundary` is a model-defined bound. Atlas uses engine-level depth and
   state bounds and reports them as `Bounded`. Model-level boundaries remain
   possible as model logic.
 
 **Scope difference:** Stateright is Rust and actor-oriented, and its models can
-run as real systems. Atlas is Go and does not plan an actor runtime. A
-reasonable differentiator is a Go-native engine for teams working in Go, with
-explicit result-status semantics and a measured performance story. It is
-not "Stateright, but faster". No such claim can be made without benchmarks
-(BENCHMARKS.md §9).
+run as real systems. Atlas is Go, has no actor runtime, and makes no
+performance claim against it (BENCHMARKS.md §9).
 
 ## Porcupine
 
@@ -135,7 +127,7 @@ sampling executions. Atlas checks a *model* exhaustively. MadSim catches bugs
 in the gap between model and code, which Atlas cannot see (SEMANTICS.md §9).
 Its lesson for Atlas is that determinism has to be designed in from the start.
 
-## Summary of positioning
+## Summary
 
 | Tool        | Checks          | Exploration         | Language   | Guarantee on success                 |
 |-------------|-----------------|---------------------|------------|--------------------------------------|
@@ -145,14 +137,3 @@ Its lesson for Atlas is that determinism has to be designed in from the start.
 | simtest-go  | Real Go code    | Seeded sampling     | Go         | None beyond the seeds run            |
 | MadSim      | Real Rust code  | Seeded sampling     | Rust       | None beyond the seeds run            |
 | **Atlas**   | Go model        | Exhaustive BFS      | Go         | Exhaustive for the model             |
-
-**What could realistically set Atlas apart (assessment, unproven):**
-1. A Go-native, embedded, exact-identity explicit-state checker with a small
-   API.
-2. Result semantics that cannot be misread: exhaustive vs. bounded vs.
-   incomplete.
-3. A published, reproducible benchmark method, applied to Atlas itself first.
-4. A finite-domain optimizer that shares the same engine and reports
-   proven-optimal versus best-found.
-
-Being written in Go is not, by itself, a novelty.

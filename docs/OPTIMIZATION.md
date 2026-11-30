@@ -1,10 +1,8 @@
-# Constrained optimization (Application B)
+# Optimization
 
-> Status: **Phase 5 complete (2026-10-21).** Exhaustive search over assignment problems
-> (§2 shape (a), §4) is implemented in `optimize`, with the API recorded in
-> [DECISIONS.md](DECISIONS.md) D-015 and the §8 example as a conformance
-> test. Branch-and-bound with `Prune` and `Bound` (§5) is implemented as
-> accepted in D-016, without the interrupted-run bound. Shape (b) is not.
+Package `optimize` searches assignment problems (§2, shape (a)) exhaustively
+or by branch-and-bound. The API is recorded in [DECISIONS.md](DECISIONS.md)
+D-015 and D-016. Shape (b) and the interrupted-run bound (§5) are not built.
 
 ## 1. Purpose and scope
 
@@ -14,13 +12,12 @@ cheapest replica placement that keeps a quorum per zone, the minimum-memory
 cache configuration that meets a hit-rate model, or the lowest-latency choice
 of batching parameters.
 
-**Not** in scope: continuous variables, very large combinatorial problems where
-a MIP/CP/SAT solver is the right tool, and metaheuristics (simulated
-annealing, genetic algorithms) in the initial version.
+**Not** in scope: continuous variables, large combinatorial problems where a
+MIP/CP/SAT solver is the right tool, and metaheuristics.
 
 ## 2. Problem model
 
-Atlas supports two problem shapes. Both are finite.
+There are two problem shapes. Both are finite, and only (a) is implemented.
 
 **(a) Assignment problems.** Variables `x₁ … xₙ`, each with a finite, ordered
 domain `Dᵢ`. A configuration is a full assignment. The search tree assigns
@@ -32,32 +29,38 @@ assignment is reached by exactly one path, so **no deduplication is needed**.
 `Reach(M)`, for example "the reachable failure state with the fewest replicas
 lost". The space is a graph, so the core visited set is required.
 
-Common elements:
+The shape (a) API:
 
 ```go
-// Proposed, illustrative only.
-type Problem[C any] struct {
-    // Feasible reports whether a complete configuration satisfies all constraints.
-    Feasible func(c C) bool
-    // Objective returns the value to minimize. Maximization negates it, or
-    // uses Sense: Maximize.
-    Objective func(c C) int64
-    // Optional: Prune(partial) == true only if NO completion of partial is feasible.
-    Prune func(partial C) bool
-    // Optional: Bound(partial) <= Objective(c) for EVERY feasible completion c.
-    Bound func(partial C) int64
+type Var[V any] struct {
+    Name   string
+    Domain []V // tried in this order; must be non-empty
 }
+
+type Problem[V any] struct {
+    Vars      []Var[V]
+    Sense     Sense                // Minimize or Maximize; the zero value is invalid
+    Feasible  func(a []V) bool     // nil: every assignment is feasible
+    Objective func(a []V) int64    // called only on feasible assignments
+    Prune     func(partial []V) bool  // optional: true only if no completion is feasible
+    Bound     func(partial []V) int64 // optional: optimistic bound on every feasible completion
+}
+
+res, err := optimize.Solve(ctx, p, optimize.Config{MaxEvaluations: 0 /* no limit */})
 ```
 
-**Objective type.** The proposal is `int64`, or another integer type, for the
-first version. Floating-point objectives bring NaN, rounding, and
-platform-dependent summation order, all of which make "the optimum" unclear.
-If floats are added, NaN is reported as `ModelError`, and the documentation
-states that comparisons are exact `<` on the float values returned.
+`err` is non-nil only for an invalid problem or configuration
+(`ErrInvalidConfig`), before any callback runs. A callback panic is a
+`ModelError` result with a `*PanicError`. Every callback gets a fresh copy of
+the assignment, so a callback that writes to it can't change the search.
 
-**Ties.** Among configurations with equal optimal value, Atlas returns the
-first one in enumeration order (variable order, then domain order, or BFS
-discovery order for shape (b)). The result is therefore deterministic.
+**Objective type.** `int64`. Floats would bring NaN, rounding, and
+summation-order questions into "the optimum". Maximization compares directly
+rather than negating, which could overflow.
+
+**Ties.** Among assignments with the same optimal value, the first in
+enumeration order wins: lexicographic in domain positions, `Vars[0]`
+changing slowest. The result is deterministic.
 
 ## 3. Result semantics
 
@@ -65,39 +68,42 @@ discovery order for shape (b)). The result is therefore deterministic.
 |--------------|---------|-------|
 | `Optimal`    | The search space was fully covered, either explored or pruned by a valid `Prune`/`Bound` | The returned value is the global optimum over the declared finite space. |
 | `Infeasible` | Fully covered, and no feasible configuration exists | No configuration in the declared space satisfies the constraints. |
-| `BestFound`  | Stopped by a limit or cancellation after finding ≥ 1 feasible configuration | Best value found so far. **Not** proven optimal. Optionally reports a proven bound and gap (§5). |
+| `BestFound`  | Stopped by a limit or cancellation after finding ≥ 1 feasible configuration | Best value found so far. **Not** proven optimal. |
 | `NoneFound`  | Stopped by a limit or cancellation before any feasible configuration was found | Nothing. Feasibility is unknown. |
-| `ModelError` | Panic, NaN, nondeterminism | Nothing. |
+| `ModelError` | A callback panicked, or `VerifyPruning` caught a broken `Prune` or `Bound` | Nothing. |
 
 As with model checking (SEMANTICS.md §8), only `Optimal` and `Infeasible` are
-proofs. Both depend on the user's `Prune` and `Bound` functions being valid
-when they are used.
+proofs, and both depend on `Prune` and `Bound` being valid when used. Each
+assignment is evaluated once, so a nondeterministic `Feasible` or `Objective`
+isn't detected; the result reflects the values returned on that call.
+`Result.Reason` says what stopped a `BestFound` or `NoneFound` run:
+`EvaluationLimit`, `Canceled`, or `DeadlineExceeded`.
 
 ## 4. Exhaustive optimization
 
-Enumerate every configuration (shape a) or every reachable state (shape b),
-evaluate `Feasible`, and keep the best feasible `Objective` value. Without
-`Prune`/`Bound`, this establishes the global optimum under one assumption only:
-the domain declared is the domain intended.
-
-It costs O(∏|Dᵢ|) evaluations, so it is only practical for small spaces. Phase
-5 starts here because it is easy to verify and gives the reference answer for
-everything that follows.
+Enumerate every assignment, evaluate `Feasible`, and keep the best feasible
+`Objective` value. Without `Prune` and `Bound`, the result is the global
+optimum under one assumption only: the domains declared are the domains
+intended. It costs O(∏|Dᵢ|) evaluations, so it only suits small spaces, but
+it is easy to verify and it is the reference answer for branch-and-bound.
 
 ## 5. Branch-and-bound
 
-Depth-first search over the assignment tree. It keeps an incumbent (the best
-feasible value found so far) and prunes a subtree when
-`Bound(partial) ≥ incumbent` (for minimization).
+The same depth-first search, with cuts. It keeps an incumbent (the best
+feasible value so far). At each internal node it calls `Prune`, and, once an
+incumbent exists, `Bound`. It cuts the subtree when `Prune` says no
+completion is feasible, or when the bound isn't strictly better than the
+incumbent (`Bound(partial) ≥ incumbent` when minimizing).
 
 **Correctness obligation (user's).** `Bound` must be a valid lower bound: it
 must never exceed the objective of any feasible completion. `Prune` must only
 reject partials that have no feasible completion. Atlas cannot prove either
 property in general. Mitigations:
 
-- a debug mode that, on small instances, enumerates the completions and
-  checks the bound, reporting `ModelError` on any violation (implemented as
-  `Config.VerifyPruning`, which checks every cut rather than a sample; D-016);
+- `Config.VerifyPruning` enumerates every cut subtree and reports
+  `ModelError` wrapping `ErrInvalidPrune` or `ErrInvalidBound` if a cut
+  removed a feasible or better completion. It checks every cut actually made,
+  at about the cost of exhaustive search, so it is for small instances;
 - tests requiring branch-and-bound to return the **same assignment** as
   exhaustive search on every test instance.
 
@@ -106,42 +112,26 @@ pruning with `≥` still returns the first optimum that exhaustive search would
 return. That optimum is never pruned, since its subtree bound is ≤ opt, which
 is less than any incumbent found before it.
 
-**Interrupted runs.** If stopped early, the result is `BestFound`. Atlas
-will also track (not yet implemented, D-016) the minimum `Bound` over the unexplored open subtrees. That gives
-a proven lower bound `L`, and the report states "optimum lies in
-[L, incumbent]". This is the only optimality information available from an
-incomplete run.
+**Interrupted runs** report `BestFound` or `NoneFound`. Tracking the minimum
+`Bound` over the unexplored subtrees would give a proven interval
+[L, incumbent] for the optimum. That isn't implemented (D-016).
 
-## 6. Reuse of core infrastructure
+## 6. Relation to `core` and `check`
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) §4 and [DECISIONS.md](DECISIONS.md)
-D-009.
-
-| Reused from `core` (shape b, not yet exercised) | Owned by `optimize`               |
-|--------------------------------------------|----------------------------------------|
-| Generator contract (`Init`/`Next`, `AppendKey`) | Objective, constraints, `Bound`, `Prune` |
-| Visited set and IDs (shape b only)         | Incumbent tracking and tie-breaking    |
-| Path replay, which turns the solution into its sequence of moves | DFS / best-first loop |
-|                                            | Limits, cancellation, statistics       |
-|                                            | `Optimal` / `BestFound` / … result type |
-
-Limits, cancellation, and statistics are not in `core`; the model checker's
-live in `check`. `optimize` deliberately has its own (D-015) rather than
-importing `check`. Moving them into a shared `core` is an alternative that
-has not been exercised.
-
-`optimize` does **not** reuse `check`'s BFS loop, invariants, or `Status`
-values. If `optimize` needs a stack frontier, it lives in `optimize`, unless
-`check` gains a DFS that needs the same thing, in which case it moves to
-`core`. No objective-related or bound-related field ever appears in `core` or
-`check` types.
+`optimize` imports no other Atlas package. Shape (a) needs no visited set,
+because every partial assignment is reached by exactly one path, so the
+search, limits (`MaxEvaluations`, the context checked every `CheckInterval`
+steps), statistics, and `PanicError` all live in `optimize` (D-009, D-015).
+Shape (b) would reuse `core`'s model contract, visited set, and path replay;
+if it is built, it needs its own decision on where the `emit` contract is
+enforced outside `check`. Nothing objective-related goes into `core` or
+`check`.
 
 ## 7. Heuristic and approximate search
 
-These are not planned for Phase 5. If they are added later (for example beam
-search or local search), their results are always `BestFound` or `NoneFound`,
-whatever the run looks like. A heuristic run can never report `Optimal`, even
-if it happened to find the true optimum.
+Not planned. If beam search or local search is ever added, its results must
+always be `BestFound` or `NoneFound`. A heuristic run can't report `Optimal`
+even if it happened to find the true optimum.
 
 ## 8. Worked example: 0/1 knapsack
 
@@ -159,30 +149,19 @@ Items (weight, value): A(2,3), B(3,4), C(4,5). Capacity 5. Maximize value.
 | {A,B,C}| 9      | 12    | ✗ |
 
 Exhaustive search gives `Optimal`, {A,B}, value 7, with 5 of 8 configurations
-feasible. A run limited to 3 evaluations, using domain order "exclude before
-include" with variables A, B, C, sees {}, {C}, {B} and returns `BestFound`
-with value 5 and no optimality claim. These numbers become Phase 5 conformance
-tests.
+feasible. A run limited to 3 evaluations, with domain order "exclude before
+include" and variables A, B, C, sees {}, {C}, {B} and returns `BestFound`
+with value 5 and no optimality claim. `ExampleSolve` and the knapsack
+conformance test check exactly these numbers.
 
 ## 9. Testing
 
-Following [TESTING.md](TESTING.md):
-
-- brute-force enumeration as the oracle on random small instances, comparing
-  value *and* assignment;
-- `Infeasible` instances, and instances where the optimum is the last
-  configuration enumerated;
-- interrupted runs must never return `Optimal`, checked for every
-  `StopReason`;
-- a deliberately invalid `Bound` must be caught by the debug check on small
-  instances.
+See [TESTING.md](TESTING.md) §11.
 
 ## 10. Open questions
 
-Resolved: Phase 5 starts with assignment problems, shape (a) (D-015).
-Shape (b) is not yet implemented.
-
+- Shape (b), optimization over reachable states.
 - Multi-objective problems (Pareto fronts): out of scope, or a later
   extension?
-- Best-first search (a priority queue on `Bound`) versus DFS. Best-first gives
-  better bounds sooner but uses more memory. Measure before deciding.
+- Best-first search (a priority queue on `Bound`) instead of DFS. It finds
+  good bounds sooner but uses more memory. Measure before deciding.

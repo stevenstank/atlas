@@ -399,6 +399,9 @@ the fixed suite with V1 held out (ROADMAP Phase 4). No speedup is promised.
    expansion and calls it during a later one. *Microbenchmark:*
    `testing.AllocsPerRun` on a fixed small model. *Success:* allocs/state
    falls by about 2 with identical results; ns/state is reported either way.
+   *Correction (2026-11-30):* only 1 of the 2 can go. Phase 4 removed the
+   guard (cae90a4); a reused closure would make a retained callback
+   undetectable, which D-001 forbids (see ROADMAP.md, Phase 4).
 4. **Store and queue slice regrowth.** *Evidence:* `growslice` from
    `Store.Add` takes 0.39 s in B2/k=40, and the appends are 31–45% of bytes
    in B2, B3, and B5 (3.3–3.4). *Benefit:* fewer copied bytes and less
