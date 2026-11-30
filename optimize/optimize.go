@@ -110,7 +110,7 @@ func Solve[V any](ctx context.Context, p Problem[V], cfg Config) (Result[V], err
 		return Result[V]{}, err
 	}
 	s := &search[V]{ctx: ctx, p: p, cfg: cfg, k: int64(cfg.CheckInterval),
-		idx: make([]int, len(p.Vars)), a: make([]V, len(p.Vars))}
+		idx: make([]int, len(p.Vars)), cur: make([]V, len(p.Vars)), a: make([]V, len(p.Vars))}
 	if s.k == 0 {
 		s.k = DefaultCheckInterval
 	}
@@ -136,7 +136,8 @@ type search[V any] struct {
 	cfg   Config
 	k     int64
 	idx   []int // the current (partial) assignment, as domain positions
-	a     []V   // refilled from idx before each callback
+	cur   []V   // cur[i] is Vars[i].Domain[idx[i]]; set only by assign
+	a     []V   // refilled from cur before each callback; callbacks may change it
 	res   Result[V]
 	best  []int
 	found bool
@@ -159,7 +160,7 @@ func (s *search[V]) dfs(d int) bool {
 		}
 	}
 	for j := range s.p.Vars[d].Domain {
-		s.idx[d] = j
+		s.assign(d, j)
 		if !s.dfs(d + 1) {
 			return false
 		}
@@ -243,7 +244,7 @@ func (s *search[V]) leaf() bool {
 func (s *search[V]) verify(d, cutDepth int, pruned bool, bound int64) bool {
 	if d < len(s.idx) {
 		for j := range s.p.Vars[d].Domain {
-			s.idx[d] = j
+			s.assign(d, j)
 			if !s.verify(d+1, cutDepth, pruned, bound) {
 				return false
 			}
@@ -295,19 +296,25 @@ func (s *search[V]) step() bool {
 	return true
 }
 
-// call runs f on the first d values of the current assignment, refilled from
-// idx so that an earlier callback cannot change what f sees, turning a panic
-// into a *PanicError. The refill only indexes valid domain positions, so in
-// practice a recovered panic comes from the callback.
+// assign sets position d of the current assignment to domain position j.
+// It is the only writer of idx and cur, which keeps them in step.
+func (s *search[V]) assign(d, j int) {
+	s.idx[d] = j
+	s.cur[d] = s.p.Vars[d].Domain[j]
+}
+
+// call runs f on the first d values of the current assignment, turning a
+// panic into a *PanicError. The values are copied from cur into a, which is
+// the only slice a callback sees, so an earlier callback cannot change what
+// f sees. The copy cannot panic, so a recovered panic comes from the
+// callback.
 func (s *search[V]) call(d int, f func(a []V)) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = &PanicError{Value: r}
 		}
 	}()
-	for i, j := range s.idx[:d] {
-		s.a[i] = s.p.Vars[i].Domain[j]
-	}
+	copy(s.a[:d], s.cur[:d])
 	f(s.a[:d])
 	return nil
 }

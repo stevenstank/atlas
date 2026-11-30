@@ -215,6 +215,42 @@ func TestCallbacksCannotChangeTheAssignment(t *testing.T) {
 	}
 }
 
+// Every callback, full or partial, inverts its whole argument after reading
+// it. Each later callback must still see the engine's assignment, on the
+// search path and on the VerifyPruning path, so results and statistics equal
+// those of the same problem without the inversion.
+func TestNoCallbackChangesALaterCallsAssignment(t *testing.T) {
+	invert := func(a []bool) {
+		for i := range a {
+			a[i] = !a[i]
+		}
+	}
+	w := []int64{12, 7, 11, 8, 9, 6, 5, 14, 3, 10}
+	v := []int64{24, 13, 23, 15, 16, 11, 9, 28, 5, 20}
+	clean := items(w, v, 30)
+	dirty := clean
+	dirty.Feasible = func(a []bool) bool { ok := clean.Feasible(a); invert(a); return ok }
+	dirty.Objective = func(a []bool) int64 { x := clean.Objective(a); invert(a); return x }
+	dirty.Prune = func(a []bool) bool { ok := clean.Prune(a); invert(a); return ok }
+	dirty.Bound = func(a []bool) int64 { x := clean.Bound(a); invert(a); return x }
+
+	for _, c := range []struct {
+		name         string
+		clean, dirty optimize.Problem[bool]
+		cfg          optimize.Config
+	}{
+		{"exhaustive", exhaustive(clean), exhaustive(dirty), optimize.Config{}},
+		{"branch-and-bound", clean, dirty, optimize.Config{}},
+		{"verify pruning", clean, dirty, optimize.Config{VerifyPruning: true}},
+	} {
+		want := solve(t, context.Background(), c.clean, c.cfg)
+		got := solve(t, context.Background(), c.dirty, c.cfg)
+		if want.Status != optimize.Optimal || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, want %+v", c.name, got, want)
+		}
+	}
+}
+
 func TestInvalidConfigRejectedBeforeCallbacks(t *testing.T) {
 	called := false
 	ok := knapsack()
