@@ -25,7 +25,7 @@ needed. Amendments are added to the original record with their date.
 | D-016 | Branch-and-bound | Accepted 2026-10-21 |
 | D-017 | Runnable examples | Accepted 2026-10-21 |
 | D-018 | v0.x compatibility policy | Accepted 2026-10-22 |
-| D-019 | CLI and `check.Result` bound accessors | Proposed 2026-12-01 |
+| D-019 | CLI and `check.Result` bound accessors | Accepted 2026-12-01 |
 
 ## D-001 Model interface and state ownership — Accepted (2026-10-04): option 3b, amended (2026-10-21)
 
@@ -1079,7 +1079,7 @@ break. Starting at v1: not justified while D-003, D-008, and D-009 are open.
 store's API did not change, and it stays uncovered. D-019 added the public
 package `cli`, which this policy covers.
 
-## D-019 Command-line interface and `check.Result` bound accessors — Proposed (2026-12-01)
+## D-019 Command-line interface and `check.Result` bound accessors — Accepted (2026-12-01)
 
 **Context.** The CLI milestone exposes `check` and `optimize` from the
 command line. Models and problems are Go values with callbacks and type
@@ -1089,21 +1089,27 @@ toolchain-bound, a process boundary per `Next` call is too slow, and a data
 format for problems would be a DSL. D-011 deferred a public `cmd/` until a CLI
 was justified; this record is that justification.
 
-**Decision (implemented).**
+**Decision (accepted by the owner, 2026-12-01, as implemented).**
 1. *Compile-time registration.* A new public package `cli` holds a
    `Registry`. `AddCheck`/`AddSolve` register fixed instances;
    `AddCheckFunc`/`AddSolveFunc` register a build function over declared
    `Param`s, set with `--param name=value` and read through `Params`
    (`String`, `Int`, `IntIn`, `Bool`, `Choice`; errors wrap `ErrParam`).
    Generic types are captured at registration and erased into closures.
-   Registration errors wrap `ErrRegistration`; the default parameters must
-   build. Problem variable names must be non-empty and unique, since reports
-   identify values by name; this is a CLI rule, not an `optimize` rule.
+   Registration errors wrap `ErrRegistration`: empty, duplicate, or
+   malformed names, a nil model or build function, and default parameters
+   that fail to build, including a build that panics. Problem variable names
+   must be non-empty and unique, since reports identify values by name; this
+   is a CLI rule, not an `optimize` rule. At run time a build error is a
+   usage error and a build panic a model error. Whether `--strategy bnb` is
+   available is decided from the problem actually built from the given
+   parameters; `list` shows the strategies of the default parameters.
 2. *Runner.* `cli.Run(ctx, r, args, stdout, stderr) int` is the testable
    entry point; `cli.Main(r)` adds signal handling and `os.Exit`. Commands:
    `check`, `solve`, `list`, `version`, `help`. `cmd/atlas` is a thin main
    registering `models` and a knapsack problem. A user runs their own models
-   by writing the same few lines.
+   by writing the same few lines. `Registry.SetProgram` names the program in
+   messages; `Main` otherwise uses the base name of `os.Args[0]`.
 3. *Exit codes.* 0 conclusive success (Exhausted, Optimal); 1 conclusive
    negative (Violation, Infeasible); 2 usage or invalid configuration
    (including `ErrInvalidConfig` and parameter errors); 3 inconclusive
