@@ -68,6 +68,15 @@ type engine[S, A any] struct {
 	stats Stats
 	buf   []byte
 
+	// The guard of the current Next call is held by the engine, not
+	// allocated per expansion. Each Next call gets a new generation, which
+	// its emit callback captures by value; a callback whose generation is not
+	// the current one belongs to a call that has returned, and is checked
+	// against retired, which is never active (D-001).
+	call    guard
+	gen     uint64
+	retired guard
+
 	k                      int
 	depthLimit, stateLimit int
 	hasDepth, hasStates    bool
@@ -123,15 +132,17 @@ func (e *engine[S, A]) run() (res Result[S, A]) {
 		}
 		e.stats.Expanded++
 		depth := e.store.Depth(it.id)
-		g := &guard{active: true}
+		e.gen++
+		e.call = guard{active: true}
+		gen, id := e.gen, it.id
 		e.callModel(func() {
-			e.m.Next(it.state, func(_ A, s S) bool { return e.emitNext(g, it.id, depth, s) })
+			e.m.Next(it.state, func(_ A, s S) bool { return e.emitNext(gen, id, depth, s) })
 		})
-		g.active = false
+		e.call.active = false
 		if e.end != nil {
 			return e.finish()
 		}
-		if g.n == 0 {
+		if e.call.n == 0 {
 			e.stats.TerminalStates++
 		}
 	}
@@ -183,8 +194,12 @@ func (e *engine[S, A]) emitInit(g *guard, s S) bool {
 	return ok
 }
 
-func (e *engine[S, A]) emitNext(g *guard, parent core.StateID, depth uint32, s S) bool {
+func (e *engine[S, A]) emitNext(gen uint64, parent core.StateID, depth uint32, s S) bool {
 	e.inModel = false
+	g := &e.retired
+	if gen == e.gen {
+		g = &e.call
+	}
 	nested := e.emitting
 	e.emitting = true
 	ok := e.nextStep(g, nested, parent, depth, s)
